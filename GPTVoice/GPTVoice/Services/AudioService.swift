@@ -2,7 +2,7 @@ import AVFoundation
 import Combine
 
 /// Service responsible for managing the iOS audio session.
-/// Handles audio routing, interruptions, and configuration for voice chat.
+/// All blocking operations run on background queue to avoid UI freezes.
 class AudioService: ObservableObject {
     static let shared = AudioService()
 
@@ -16,6 +16,7 @@ class AudioService: ObservableObject {
 
     private let audioSession = AVAudioSession.sharedInstance()
     private var cancellables = Set<AnyCancellable>()
+    private let audioQueue = DispatchQueue(label: "com.gptvoice.audio", qos: .userInitiated)
 
     // MARK: - Initialization
 
@@ -26,75 +27,90 @@ class AudioService: ObservableObject {
     // MARK: - Audio Session Configuration
 
     /// Configures the audio session for voice chat.
-    /// Call this once during app launch.
+    /// Runs on background queue to avoid blocking.
     func configureAudioSession() {
-        do {
-            // Configure for voice chat with speaker output
-            try audioSession.setCategory(
-                .playAndRecord,
-                mode: .voiceChat,
-                options: [
-                    .defaultToSpeaker,
-                    .allowBluetooth,
-                    .allowBluetoothA2DP,
-                    .mixWithOthers
-                ]
-            )
-
-            // Set preferred sample rate and buffer duration for low latency
-            try audioSession.setPreferredSampleRate(48000)
-            try audioSession.setPreferredIOBufferDuration(0.005) // 5ms buffer
-
-            print("[AudioService] Audio session configured successfully")
-        } catch {
-            print("[AudioService] Failed to configure audio session: \(error)")
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            do {
+                try self.audioSession.setCategory(
+                    .playAndRecord,
+                    mode: .voiceChat,
+                    options: [
+                        .defaultToSpeaker,
+                        .allowBluetooth,
+                        .allowBluetoothA2DP,
+                        .mixWithOthers
+                    ]
+                )
+                try self.audioSession.setPreferredSampleRate(48000)
+                try self.audioSession.setPreferredIOBufferDuration(0.005)
+                print("[AudioService] Audio session configured successfully")
+            } catch {
+                print("[AudioService] Failed to configure audio session: \(error)")
+            }
         }
     }
 
-    /// Activates the audio session. Call when starting a voice conversation.
+    /// Activates the audio session. Runs on background queue.
     func activateAudioSession() {
-        do {
-            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
-            DispatchQueue.main.async {
-                self.isAudioSessionActive = true
-                self.updateCurrentRoute()
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            do {
+                try self.audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+                DispatchQueue.main.async {
+                    self.isAudioSessionActive = true
+                    self.updateCurrentRoute()
+                }
+                print("[AudioService] Audio session activated")
+            } catch {
+                print("[AudioService] Failed to activate audio session: \(error)")
             }
-            print("[AudioService] Audio session activated")
-        } catch {
-            print("[AudioService] Failed to activate audio session: \(error)")
         }
     }
 
-    /// Deactivates the audio session. Call when ending a voice conversation.
+    /// Deactivates the audio session. Runs on background queue.
     func deactivateAudioSession() {
-        do {
-            try audioSession.setActive(false, options: .notifyOthersOnDeactivation)
-            DispatchQueue.main.async {
-                self.isAudioSessionActive = false
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            do {
+                try self.audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+                DispatchQueue.main.async {
+                    self.isAudioSessionActive = false
+                }
+                print("[AudioService] Audio session deactivated")
+            } catch {
+                print("[AudioService] Failed to deactivate audio session: \(error)")
             }
-            print("[AudioService] Audio session deactivated")
-        } catch {
-            print("[AudioService] Failed to deactivate audio session: \(error)")
         }
     }
 
     /// Forces audio output to speaker instead of earpiece.
     func routeToSpeaker() {
-        do {
-            try audioSession.overrideOutputAudioPort(.speaker)
-            updateCurrentRoute()
-        } catch {
-            print("[AudioService] Failed to route to speaker: \(error)")
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            do {
+                try self.audioSession.overrideOutputAudioPort(.speaker)
+                DispatchQueue.main.async {
+                    self.updateCurrentRoute()
+                }
+            } catch {
+                print("[AudioService] Failed to route to speaker: \(error)")
+            }
         }
     }
 
     /// Removes speaker override, allowing normal routing.
     func routeToDefault() {
-        do {
-            try audioSession.overrideOutputAudioPort(.none)
-            updateCurrentRoute()
-        } catch {
-            print("[AudioService] Failed to reset audio route: \(error)")
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            do {
+                try self.audioSession.overrideOutputAudioPort(.none)
+                DispatchQueue.main.async {
+                    self.updateCurrentRoute()
+                }
+            } catch {
+                print("[AudioService] Failed to reset audio route: \(error)")
+            }
         }
     }
 
@@ -116,21 +132,18 @@ class AudioService: ObservableObject {
     // MARK: - Private Methods
 
     private func setupNotifications() {
-        // Listen for audio route changes
         NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
             .sink { [weak self] notification in
                 self?.handleRouteChange(notification)
             }
             .store(in: &cancellables)
 
-        // Listen for interruptions (phone calls, etc.)
         NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .sink { [weak self] notification in
                 self?.handleInterruption(notification)
             }
             .store(in: &cancellables)
 
-        // Listen for media services reset
         NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
             .sink { [weak self] _ in
                 self?.handleMediaServicesReset()
@@ -149,20 +162,20 @@ class AudioService: ObservableObject {
 
         switch reason {
         case .newDeviceAvailable:
-            // New device connected (e.g., headphones)
-            updateCurrentRoute()
+            DispatchQueue.main.async {
+                self.updateCurrentRoute()
+            }
 
         case .oldDeviceUnavailable:
-            // Device disconnected - route back to speaker
             routeToSpeaker()
-            updateCurrentRoute()
 
         case .categoryChange:
-            // Category changed by another app
             configureAudioSession()
 
         default:
-            updateCurrentRoute()
+            DispatchQueue.main.async {
+                self.updateCurrentRoute()
+            }
         }
     }
 
@@ -175,12 +188,10 @@ class AudioService: ObservableObject {
 
         switch type {
         case .began:
-            // Interruption began (e.g., phone call)
             print("[AudioService] Audio interruption began")
             NotificationCenter.default.post(name: .deactivateVoice, object: nil)
 
         case .ended:
-            // Interruption ended
             print("[AudioService] Audio interruption ended")
             if let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt {
                 let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
@@ -205,8 +216,6 @@ class AudioService: ObservableObject {
     private func updateCurrentRoute() {
         let outputs = audioSession.currentRoute.outputs
         let routeNames = outputs.map { $0.portName }
-        DispatchQueue.main.async {
-            self.currentRoute = routeNames.joined(separator: ", ")
-        }
+        currentRoute = routeNames.joined(separator: ", ")
     }
 }

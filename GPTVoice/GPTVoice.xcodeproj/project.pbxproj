@@ -7,58 +7,35 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		/* App Files */
-		001 /* GPTVoiceApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 101; };
-		002 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102; };
-
-		/* Services */
-		003 /* RealtimeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 103; };
-		004 /* AudioService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 104; };
-		005 /* TokenService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 105; };
-
-		/* ViewModels */
-		006 /* VoiceAssistantViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 106; };
-
-		/* Views */
-		007 /* VoiceAssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 107; };
-		008 /* WaveformView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 108; };
-
-		/* Utilities */
-		009 /* HapticManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 109; };
-		010 /* Constants.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110; };
-		011 /* Logger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 111; };
-
-		/* Resources */
-		012 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 112; };
+		001 /* GPTVoiceApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 101 /* GPTVoiceApp.swift */; };
+		002 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102 /* AppDelegate.swift */; };
+		003 /* RealtimeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 103 /* RealtimeService.swift */; };
+		004 /* AudioService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 104 /* AudioService.swift */; };
+		005 /* TokenService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 105 /* TokenService.swift */; };
+		006 /* VoiceAssistantViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 106 /* VoiceAssistantViewModel.swift */; };
+		007 /* VoiceAssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 107 /* VoiceAssistantView.swift */; };
+		008 /* WaveformView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 108 /* WaveformView.swift */; };
+		009 /* HapticManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 109 /* HapticManager.swift */; };
+		010 /* Constants.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110 /* Constants.swift */; };
+		011 /* Logger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 111 /* Logger.swift */; };
+		012 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 112 /* Assets.xcassets */; };
+		013 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 900 /* WebRTC */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		/* App Files */
 		101 /* GPTVoiceApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GPTVoiceApp.swift; sourceTree = "<group>"; };
 		102 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
-
-		/* Services */
 		103 /* RealtimeService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealtimeService.swift; sourceTree = "<group>"; };
 		104 /* AudioService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioService.swift; sourceTree = "<group>"; };
 		105 /* TokenService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenService.swift; sourceTree = "<group>"; };
-
-		/* ViewModels */
 		106 /* VoiceAssistantViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceAssistantViewModel.swift; sourceTree = "<group>"; };
-
-		/* Views */
 		107 /* VoiceAssistantView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceAssistantView.swift; sourceTree = "<group>"; };
 		108 /* WaveformView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaveformView.swift; sourceTree = "<group>"; };
-
-		/* Utilities */
 		109 /* HapticManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HapticManager.swift; sourceTree = "<group>"; };
 		110 /* Constants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Constants.swift; sourceTree = "<group>"; };
 		111 /* Logger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Logger.swift; sourceTree = "<group>"; };
-
-		/* Resources */
 		112 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		113 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-
-		/* Products */
 		200 /* GPTVoice.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GPTVoice.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -67,6 +44,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				013 /* WebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -174,6 +152,7 @@
 			);
 			name = GPTVoice;
 			packageProductDependencies = (
+				900 /* WebRTC */,
 			);
 			productName = GPTVoice;
 			productReference = 200 /* GPTVoice.app */;
@@ -204,6 +183,7 @@
 			);
 			mainGroup = 400;
 			packageReferences = (
+				901 /* XCRemoteSwiftPackageReference "AiortcTest-WebRTC-swift-package" */,
 			);
 			productRefGroup = 402 /* Products */;
 			projectDirPath = "";
@@ -373,7 +353,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = Q7TJC34MVD;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = GPTVoice/Resources/Info.plist;
@@ -405,7 +385,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = Q7TJC34MVD;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = GPTVoice/Resources/Info.plist;
@@ -452,6 +432,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		901 /* XCRemoteSwiftPackageReference "WebRTC" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/stasel/WebRTC.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 125.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		900 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 901 /* XCRemoteSwiftPackageReference "AiortcTest-WebRTC-swift-package" */;
+			productName = WebRTC;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 700 /* Project object */;
 }

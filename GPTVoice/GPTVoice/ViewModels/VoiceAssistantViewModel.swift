@@ -29,16 +29,19 @@ class VoiceAssistantViewModel: ObservableObject {
 
     // MARK: - Private Properties
 
-    private let realtimeService = RealtimeService.shared
-    private let audioService = AudioService.shared
+    // Lazy access to services - don't initialize until needed
+    private var realtimeService: RealtimeService { RealtimeService.shared }
+    private var audioService: AudioService { AudioService.shared }
     private var cancellables = Set<AnyCancellable>()
+    private var bindingsSetup = false
 
     // MARK: - Initialization
 
     init() {
-        setupBindings()
-        setupNotifications()
+        // Only load lightweight settings synchronously
         loadSettings()
+        setupNotifications()
+        // Defer bindings setup to first activation
     }
 
     // MARK: - Public Methods
@@ -50,19 +53,23 @@ class VoiceAssistantViewModel: ObservableObject {
         print("[ViewModel] Activating voice assistant")
         isActive = true
 
+        // Setup bindings on first activation (lazy)
+        if !bindingsSetup {
+            setupBindings()
+            bindingsSetup = true
+        }
+
         // Keep screen awake during conversation
         UIApplication.shared.isIdleTimerDisabled = true
 
-        // Activate audio session
+        // Activate audio session (non-blocking)
         audioService.activateAudioSession()
 
-        // Connect to Realtime API
-        Task {
-            await realtimeService.connect(
-                voice: selectedVoice,
-                instructions: customInstructions.isEmpty ? nil : customInstructions
-            )
-        }
+        // Connect to Realtime API (non-blocking)
+        realtimeService.connect(
+            voice: selectedVoice,
+            instructions: customInstructions.isEmpty ? nil : customInstructions
+        )
 
         HapticManager.shared.impact(style: .medium)
     }
@@ -122,12 +129,10 @@ class VoiceAssistantViewModel: ObservableObject {
         showError = false
         errorMessage = nil
 
-        Task {
-            await realtimeService.connect(
-                voice: selectedVoice,
-                instructions: customInstructions.isEmpty ? nil : customInstructions
-            )
-        }
+        realtimeService.connect(
+            voice: selectedVoice,
+            instructions: customInstructions.isEmpty ? nil : customInstructions
+        )
     }
 
     /// Dismisses the error message.
@@ -146,7 +151,7 @@ class VoiceAssistantViewModel: ObservableObject {
     // MARK: - Private Methods
 
     private func setupBindings() {
-        // Bind to RealtimeService
+        // Bind to RealtimeService - only called on first activation
         realtimeService.$connectionState
             .receive(on: DispatchQueue.main)
             .assign(to: &$connectionState)

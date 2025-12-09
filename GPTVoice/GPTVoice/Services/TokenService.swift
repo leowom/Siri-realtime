@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// Service responsible for communicating with the backend to obtain ephemeral tokens.
 actor TokenService {
