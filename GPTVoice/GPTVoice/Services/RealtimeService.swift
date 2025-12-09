@@ -19,6 +19,24 @@ class RealtimeService: NSObject, ObservableObject {
     @Published var assistantTranscript = ""
     @Published var audioLevel: Float = 0.0
     @Published var lastError: RealtimeError?
+    @Published var pendingFunctionCall: FunctionCall?
+    @Published var isExecutingFunction = false
+
+    // MARK: - Function Call Model
+
+    struct FunctionCall: Identifiable {
+        let id: String  // call_id from OpenAI
+        let name: String
+        let arguments: [String: Any]
+
+        var argumentsJSON: String {
+            guard let data = try? JSONSerialization.data(withJSONObject: arguments),
+                  let string = String(data: data, encoding: .utf8) else {
+                return "{}"
+            }
+            return string
+        }
+    }
 
     // MARK: - Connection State
 
@@ -411,6 +429,116 @@ class RealtimeService: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - Function Calling
+
+    /// Executes the pending function call by calling the backend
+    private func executeFunctionCall() {
+        guard let functionCall = pendingFunctionCall else { return }
+
+        DispatchQueue.main.async { [weak self] in
+            self?.isExecutingFunction = true
+        }
+
+        print("[RealtimeService] Executing function: \(functionCall.name)")
+
+        // Build request to backend
+        guard let url = URL(string: "\(backendURL)/api/ghl/execute") else {
+            sendFunctionError(callId: functionCall.id, error: "Invalid backend URL")
+            return
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 30
+
+        let payload: [String: Any] = [
+            "function_name": functionCall.name,
+            "arguments": functionCall.arguments,
+            "call_id": functionCall.id
+        ]
+
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        } catch {
+            sendFunctionError(callId: functionCall.id, error: "Failed to encode request")
+            return
+        }
+
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            guard let self = self else { return }
+
+            DispatchQueue.main.async {
+                self.isExecutingFunction = false
+                self.pendingFunctionCall = nil
+            }
+
+            if let error = error {
+                print("[RealtimeService] Function call network error: \(error)")
+                self.sendFunctionError(callId: functionCall.id, error: error.localizedDescription)
+                return
+            }
+
+            guard let data = data else {
+                self.sendFunctionError(callId: functionCall.id, error: "No response data")
+                return
+            }
+
+            do {
+                if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if let success = json["success"] as? Bool, success,
+                       let result = json["result"] {
+                        // Convert result to JSON string for OpenAI
+                        let resultData = try JSONSerialization.data(withJSONObject: result)
+                        let resultString = String(data: resultData, encoding: .utf8) ?? "{}"
+                        self.sendFunctionResult(callId: functionCall.id, result: resultString)
+                    } else if let errorMsg = json["error"] as? String {
+                        self.sendFunctionError(callId: functionCall.id, error: errorMsg)
+                    } else {
+                        self.sendFunctionError(callId: functionCall.id, error: "Unknown error")
+                    }
+                }
+            } catch {
+                print("[RealtimeService] Failed to parse function response: \(error)")
+                self.sendFunctionError(callId: functionCall.id, error: "Invalid response format")
+            }
+        }.resume()
+    }
+
+    /// Sends the function result back to OpenAI
+    private func sendFunctionResult(callId: String, result: String) {
+        print("[RealtimeService] Sending function result for call: \(callId)")
+
+        // Create conversation item with function output
+        let outputEvent: [String: Any] = [
+            "type": "conversation.item.create",
+            "item": [
+                "type": "function_call_output",
+                "call_id": callId,
+                "output": result
+            ]
+        ]
+        sendEvent(outputEvent)
+
+        // Request a new response from the model
+        sendEvent(["type": "response.create"])
+
+        HapticManager.shared.impact(style: .medium)
+    }
+
+    /// Sends a function error back to OpenAI
+    private func sendFunctionError(callId: String, error: String) {
+        print("[RealtimeService] Sending function error for call: \(callId) - \(error)")
+
+        let errorResult = ["error": error]
+        guard let errorData = try? JSONSerialization.data(withJSONObject: errorResult),
+              let errorString = String(data: errorData, encoding: .utf8) else {
+            return
+        }
+
+        sendFunctionResult(callId: callId, result: errorString)
+    }
+
     // MARK: - Event Handling
 
     private func handleServerEvent(_ event: [String: Any]) {
@@ -464,6 +592,24 @@ class RealtimeService: NSObject, ObservableObject {
             case "response.done":
                 self.isSpeaking = false
                 self.assistantTranscript = ""
+
+                // Check for function calls in the response
+                if let response = event["response"] as? [String: Any],
+                   let output = response["output"] as? [[String: Any]] {
+                    for item in output {
+                        if let itemType = item["type"] as? String,
+                           itemType == "function_call",
+                           let callId = item["call_id"] as? String,
+                           let name = item["name"] as? String,
+                           let argsString = item["arguments"] as? String,
+                           let argsData = argsString.data(using: .utf8),
+                           let args = try? JSONSerialization.jsonObject(with: argsData) as? [String: Any] {
+                            print("[RealtimeService] Function call received: \(name)")
+                            self.pendingFunctionCall = FunctionCall(id: callId, name: name, arguments: args)
+                            self.executeFunctionCall()
+                        }
+                    }
+                }
 
             case "error":
                 let message = (event["error"] as? [String: Any])?["message"] as? String ?? "Unknown error"
