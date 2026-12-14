@@ -5,31 +5,34 @@ Handles all interactions with the GoHighLevel CRM API.
 Provides functions for contacts, calendars, opportunities, tasks, and messaging.
 """
 
-import httpx
 import logging
-from typing import Optional, Dict, Any, List
-from datetime import datetime, timedelta
-from config import get_settings
+from typing import Any
+
+import httpx
+
+from config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
+
+NOT_CONFIGURED_ERROR = "GoHighLevel is not configured. Please set GHL_API_KEY and GHL_LOCATION_ID."
 
 
 class GHLService:
     """Service for interacting with GoHighLevel API."""
 
-    def __init__(self):
-        self.settings = get_settings()
-        self.base_url = self.settings.ghl_base_url
-        self.api_key = self.settings.ghl_api_key
-        self.location_id = self.settings.ghl_location_id
-        self.api_version = self.settings.ghl_api_version
+    def __init__(self, settings: Settings | None = None):
+        settings = settings or get_settings()
+        self.base_url = settings.ghl_base_url
+        self.api_key = settings.ghl_api_key
+        self.location_id = settings.ghl_location_id
+        self.api_version = settings.ghl_api_version
 
-    def _get_headers(self) -> Dict[str, str]:
+    def _get_headers(self) -> dict[str, str]:
         """Get standard headers for GHL API requests."""
         return {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
-            "Version": self.api_version
+            "Version": self.api_version,
         }
 
     def _check_configured(self) -> bool:
@@ -40,15 +43,11 @@ class GHLService:
         return True
 
     async def _make_request(
-        self,
-        method: str,
-        endpoint: str,
-        params: Optional[Dict] = None,
-        json_data: Optional[Dict] = None
-    ) -> Dict[str, Any]:
+        self, method: str, endpoint: str, params: dict | None = None, json_data: dict | None = None
+    ) -> dict[str, Any]:
         """Make an HTTP request to the GHL API."""
         if not self._check_configured():
-            return {"error": "GoHighLevel is not configured. Please set GHL_API_KEY and GHL_LOCATION_ID."}
+            return {"error": NOT_CONFIGURED_ERROR}
 
         url = f"{self.base_url}{endpoint}"
 
@@ -59,7 +58,7 @@ class GHLService:
                     url=url,
                     headers=self._get_headers(),
                     params=params,
-                    json=json_data
+                    json=json_data,
                 )
 
                 if response.status_code == 429:
@@ -72,12 +71,12 @@ class GHLService:
                 return response.json()
 
         except httpx.RequestError as e:
-            logger.error(f"GHL request error: {str(e)}")
-            return {"error": f"Network error: {str(e)}"}
+            logger.error(f"GHL request error: {e!s}")
+            return {"error": f"Network error: {e!s}"}
 
     # ==================== CONTACTS ====================
 
-    async def search_contacts(self, query: str, limit: int = 10) -> Dict[str, Any]:
+    async def search_contacts(self, query: str, limit: int = 10) -> dict[str, Any]:
         """
         Search for contacts by name, email, or phone number.
 
@@ -88,11 +87,7 @@ class GHLService:
         result = await self._make_request(
             "GET",
             "/contacts/",
-            params={
-                "locationId": self.location_id,
-                "query": query,
-                "limit": limit
-            }
+            params={"locationId": self.location_id, "query": query, "limit": limit},
         )
 
         if "error" in result:
@@ -108,13 +103,13 @@ class GHLService:
                     "name": f"{c.get('firstName', '')} {c.get('lastName', '')}".strip(),
                     "email": c.get("email"),
                     "phone": c.get("phone"),
-                    "tags": c.get("tags", [])
+                    "tags": c.get("tags", []),
                 }
                 for c in contacts
-            ]
+            ],
         }
 
-    async def get_contact_details(self, contact_id: str) -> Dict[str, Any]:
+    async def get_contact_details(self, contact_id: str) -> dict[str, Any]:
         """
         Get detailed information about a specific contact.
 
@@ -143,20 +138,20 @@ class GHLService:
                 "tags": contact.get("tags", []),
                 "source": contact.get("source"),
                 "dateAdded": contact.get("dateAdded"),
-                "customFields": contact.get("customFields", [])
-            }
+                "customFields": contact.get("customFields", []),
+            },
         }
 
     async def create_contact(
         self,
         first_name: str,
-        last_name: Optional[str] = None,
-        email: Optional[str] = None,
-        phone: Optional[str] = None,
-        company: Optional[str] = None,
-        tags: Optional[List[str]] = None,
-        source: Optional[str] = "Voice Assistant"
-    ) -> Dict[str, Any]:
+        last_name: str | None = None,
+        email: str | None = None,
+        phone: str | None = None,
+        company: str | None = None,
+        tags: list[str] | None = None,
+        source: str | None = "Voice Assistant",
+    ) -> dict[str, Any]:
         """
         Create a new contact in the CRM.
 
@@ -166,14 +161,10 @@ class GHLService:
             email: Contact's email address
             phone: Contact's phone number
             company: Company name
-            tags: List of tags to apply
+            tags: list of tags to apply
             source: Lead source
         """
-        data = {
-            "firstName": first_name,
-            "locationId": self.location_id,
-            "source": source
-        }
+        data = {"firstName": first_name, "locationId": self.location_id, "source": source}
 
         if last_name:
             data["lastName"] = last_name
@@ -196,18 +187,18 @@ class GHLService:
             "success": True,
             "message": f"Contact {first_name} {last_name or ''} created successfully",
             "contact_id": contact.get("id"),
-            "name": f"{contact.get('firstName', '')} {contact.get('lastName', '')}".strip()
+            "name": f"{contact.get('firstName', '')} {contact.get('lastName', '')}".strip(),
         }
 
     async def update_contact(
         self,
         contact_id: str,
-        first_name: Optional[str] = None,
-        last_name: Optional[str] = None,
-        email: Optional[str] = None,
-        phone: Optional[str] = None,
-        company: Optional[str] = None
-    ) -> Dict[str, Any]:
+        first_name: str | None = None,
+        last_name: str | None = None,
+        email: str | None = None,
+        phone: str | None = None,
+        company: str | None = None,
+    ) -> dict[str, Any]:
         """
         Update an existing contact's information.
 
@@ -239,62 +230,31 @@ class GHLService:
         if "error" in result:
             return result
 
-        return {
-            "success": True,
-            "message": "Contact updated successfully"
-        }
+        return {"success": True, "message": "Contact updated successfully"}
 
-    async def add_contact_tag(self, contact_id: str, tags: List[str]) -> Dict[str, Any]:
+    async def add_contact_tag(self, contact_id: str, tags: list[str]) -> dict[str, Any]:
         """
         Add tags to a contact.
 
         Args:
             contact_id: The contact's ID
-            tags: List of tags to add
+            tags: list of tags to add
         """
         result = await self._make_request(
-            "POST",
-            f"/contacts/{contact_id}/tags",
-            json_data={"tags": tags}
+            "POST", f"/contacts/{contact_id}/tags", json_data={"tags": tags}
         )
 
         if "error" in result:
             return result
 
-        return {
-            "success": True,
-            "message": f"Added tags: {', '.join(tags)}"
-        }
-
-    async def remove_contact_tag(self, contact_id: str, tag: str) -> Dict[str, Any]:
-        """
-        Remove a tag from a contact.
-
-        Args:
-            contact_id: The contact's ID
-            tag: Tag to remove
-        """
-        result = await self._make_request(
-            "DELETE",
-            f"/contacts/{contact_id}/tags/{tag}"
-        )
-
-        if "error" in result:
-            return result
-
-        return {
-            "success": True,
-            "message": f"Removed tag: {tag}"
-        }
+        return {"success": True, "message": f"Added tags: {', '.join(tags)}"}
 
     # ==================== CALENDARS & APPOINTMENTS ====================
 
-    async def get_calendars(self) -> Dict[str, Any]:
+    async def get_calendars(self) -> dict[str, Any]:
         """Get all available calendars."""
         result = await self._make_request(
-            "GET",
-            "/calendars/",
-            params={"locationId": self.location_id}
+            "GET", "/calendars/", params={"locationId": self.location_id}
         )
 
         if "error" in result:
@@ -304,22 +264,18 @@ class GHLService:
         return {
             "success": True,
             "calendars": [
-                {
-                    "id": c.get("id"),
-                    "name": c.get("name"),
-                    "description": c.get("description")
-                }
+                {"id": c.get("id"), "name": c.get("name"), "description": c.get("description")}
                 for c in calendars
-            ]
+            ],
         }
 
     async def get_available_slots(
         self,
         calendar_id: str,
         start_date: str,
-        end_date: Optional[str] = None,
-        timezone: str = "America/New_York"
-    ) -> Dict[str, Any]:
+        end_date: str | None = None,
+        timezone: str = "America/New_York",
+    ) -> dict[str, Any]:
         """
         Get available appointment slots for a calendar.
 
@@ -335,11 +291,7 @@ class GHLService:
         result = await self._make_request(
             "GET",
             f"/calendars/{calendar_id}/free-slots",
-            params={
-                "startDate": start_date,
-                "endDate": end_date,
-                "timezone": timezone
-            }
+            params={"startDate": start_date, "endDate": end_date, "timezone": timezone},
         )
 
         if "error" in result:
@@ -350,16 +302,14 @@ class GHLService:
 
         for date, times in slots.items():
             for slot in times:
-                formatted_slots.append({
-                    "date": date,
-                    "start": slot.get("start"),
-                    "end": slot.get("end")
-                })
+                formatted_slots.append(
+                    {"date": date, "start": slot.get("start"), "end": slot.get("end")}
+                )
 
         return {
             "success": True,
             "available_slots": formatted_slots[:10],  # Limit for voice
-            "total_slots": len(formatted_slots)
+            "total_slots": len(formatted_slots),
         }
 
     async def book_appointment(
@@ -370,8 +320,8 @@ class GHLService:
         end_time: str,
         title: str,
         timezone: str = "America/New_York",
-        notes: Optional[str] = None
-    ) -> Dict[str, Any]:
+        notes: str | None = None,
+    ) -> dict[str, Any]:
         """
         Book an appointment for a contact.
 
@@ -392,17 +342,13 @@ class GHLService:
             "endTime": end_time,
             "title": title,
             "selectedTimezone": timezone,
-            "appointmentStatus": "confirmed"
+            "appointmentStatus": "confirmed",
         }
 
         if notes:
             data["notes"] = notes
 
-        result = await self._make_request(
-            "POST",
-            "/calendars/events/appointments",
-            json_data=data
-        )
+        result = await self._make_request("POST", "/calendars/events/appointments", json_data=data)
 
         if "error" in result:
             return result
@@ -411,16 +357,16 @@ class GHLService:
             "success": True,
             "message": f"Appointment '{title}' booked successfully",
             "appointment_id": result.get("id"),
-            "start_time": start_time
+            "start_time": start_time,
         }
 
     async def get_appointments(
         self,
-        calendar_id: Optional[str] = None,
-        contact_id: Optional[str] = None,
-        start_date: Optional[str] = None,
-        end_date: Optional[str] = None
-    ) -> Dict[str, Any]:
+        calendar_id: str | None = None,
+        contact_id: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> dict[str, Any]:
         """
         Get appointments, optionally filtered by calendar, contact, or date range.
 
@@ -441,11 +387,7 @@ class GHLService:
         if end_date:
             params["endDate"] = end_date
 
-        result = await self._make_request(
-            "GET",
-            "/calendars/events",
-            params=params
-        )
+        result = await self._make_request("GET", "/calendars/events", params=params)
 
         if "error" in result:
             return result
@@ -461,18 +403,15 @@ class GHLService:
                     "start_time": e.get("startTime"),
                     "end_time": e.get("endTime"),
                     "status": e.get("appointmentStatus"),
-                    "contact_id": e.get("contactId")
+                    "contact_id": e.get("contactId"),
                 }
                 for e in events[:10]  # Limit for voice
-            ]
+            ],
         }
 
     async def reschedule_appointment(
-        self,
-        appointment_id: str,
-        new_start_time: str,
-        new_end_time: str
-    ) -> Dict[str, Any]:
+        self, appointment_id: str, new_start_time: str, new_end_time: str
+    ) -> dict[str, Any]:
         """
         Reschedule an existing appointment.
 
@@ -484,10 +423,7 @@ class GHLService:
         result = await self._make_request(
             "PUT",
             f"/calendars/events/appointments/{appointment_id}",
-            json_data={
-                "startTime": new_start_time,
-                "endTime": new_end_time
-            }
+            json_data={"startTime": new_start_time, "endTime": new_end_time},
         )
 
         if "error" in result:
@@ -496,37 +432,29 @@ class GHLService:
         return {
             "success": True,
             "message": "Appointment rescheduled successfully",
-            "new_start_time": new_start_time
+            "new_start_time": new_start_time,
         }
 
-    async def cancel_appointment(self, appointment_id: str) -> Dict[str, Any]:
+    async def cancel_appointment(self, appointment_id: str) -> dict[str, Any]:
         """
         Cancel an appointment.
 
         Args:
             appointment_id: Appointment ID
         """
-        result = await self._make_request(
-            "DELETE",
-            f"/calendars/events/{appointment_id}"
-        )
+        result = await self._make_request("DELETE", f"/calendars/events/{appointment_id}")
 
         if "error" in result:
             return result
 
-        return {
-            "success": True,
-            "message": "Appointment cancelled successfully"
-        }
+        return {"success": True, "message": "Appointment cancelled successfully"}
 
     # ==================== OPPORTUNITIES (PIPELINE) ====================
 
-    async def get_pipelines(self) -> Dict[str, Any]:
+    async def get_pipelines(self) -> dict[str, Any]:
         """Get all sales pipelines."""
         result = await self._make_request(
-            "GET",
-            "/opportunities/pipelines",
-            params={"locationId": self.location_id}
+            "GET", "/opportunities/pipelines", params={"locationId": self.location_id}
         )
 
         if "error" in result:
@@ -540,22 +468,21 @@ class GHLService:
                     "id": p.get("id"),
                     "name": p.get("name"),
                     "stages": [
-                        {"id": s.get("id"), "name": s.get("name")}
-                        for s in p.get("stages", [])
-                    ]
+                        {"id": s.get("id"), "name": s.get("name")} for s in p.get("stages", [])
+                    ],
                 }
                 for p in pipelines
-            ]
+            ],
         }
 
     async def search_opportunities(
         self,
-        query: Optional[str] = None,
-        pipeline_id: Optional[str] = None,
-        stage_id: Optional[str] = None,
+        query: str | None = None,
+        pipeline_id: str | None = None,
+        stage_id: str | None = None,
         status: str = "open",
-        limit: int = 10
-    ) -> Dict[str, Any]:
+        limit: int = 10,
+    ) -> dict[str, Any]:
         """
         Search opportunities in the sales pipeline.
 
@@ -566,11 +493,7 @@ class GHLService:
             status: Filter by status (open, won, lost, abandoned)
             limit: Maximum results
         """
-        params = {
-            "locationId": self.location_id,
-            "status": status,
-            "limit": limit
-        }
+        params = {"locationId": self.location_id, "status": status, "limit": limit}
 
         if query:
             params["q"] = query
@@ -579,11 +502,7 @@ class GHLService:
         if stage_id:
             params["pipelineStageId"] = stage_id
 
-        result = await self._make_request(
-            "GET",
-            "/opportunities/search",
-            params=params
-        )
+        result = await self._make_request("GET", "/opportunities/search", params=params)
 
         if "error" in result:
             return result
@@ -600,13 +519,13 @@ class GHLService:
                     "status": o.get("status"),
                     "stage": o.get("pipelineStageName"),
                     "contact_name": o.get("contactName"),
-                    "contact_id": o.get("contactId")
+                    "contact_id": o.get("contactId"),
                 }
                 for o in opportunities
-            ]
+            ],
         }
 
-    async def get_opportunity_details(self, opportunity_id: str) -> Dict[str, Any]:
+    async def get_opportunity_details(self, opportunity_id: str) -> dict[str, Any]:
         """
         Get detailed information about an opportunity.
 
@@ -632,8 +551,8 @@ class GHLService:
                 "contact_name": opp.get("contactName"),
                 "assigned_to": opp.get("assignedTo"),
                 "created_at": opp.get("createdAt"),
-                "updated_at": opp.get("updatedAt")
-            }
+                "updated_at": opp.get("updatedAt"),
+            },
         }
 
     async def create_opportunity(
@@ -642,9 +561,9 @@ class GHLService:
         stage_id: str,
         contact_id: str,
         name: str,
-        value: Optional[float] = None,
-        status: str = "open"
-    ) -> Dict[str, Any]:
+        value: float | None = None,
+        status: str = "open",
+    ) -> dict[str, Any]:
         """
         Create a new opportunity/deal in the pipeline.
 
@@ -662,7 +581,7 @@ class GHLService:
             "locationId": self.location_id,
             "contactId": contact_id,
             "name": name,
-            "status": status
+            "status": status,
         }
 
         if value is not None:
@@ -676,14 +595,10 @@ class GHLService:
         return {
             "success": True,
             "message": f"Opportunity '{name}' created successfully",
-            "opportunity_id": result.get("opportunity", {}).get("id")
+            "opportunity_id": result.get("opportunity", {}).get("id"),
         }
 
-    async def update_opportunity_stage(
-        self,
-        opportunity_id: str,
-        stage_id: str
-    ) -> Dict[str, Any]:
+    async def update_opportunity_stage(self, opportunity_id: str, stage_id: str) -> dict[str, Any]:
         """
         Move an opportunity to a different pipeline stage.
 
@@ -692,24 +607,15 @@ class GHLService:
             stage_id: New stage ID
         """
         result = await self._make_request(
-            "PUT",
-            f"/opportunities/{opportunity_id}",
-            json_data={"pipelineStageId": stage_id}
+            "PUT", f"/opportunities/{opportunity_id}", json_data={"pipelineStageId": stage_id}
         )
 
         if "error" in result:
             return result
 
-        return {
-            "success": True,
-            "message": "Opportunity stage updated successfully"
-        }
+        return {"success": True, "message": "Opportunity stage updated successfully"}
 
-    async def update_opportunity_status(
-        self,
-        opportunity_id: str,
-        status: str
-    ) -> Dict[str, Any]:
+    async def update_opportunity_status(self, opportunity_id: str, status: str) -> dict[str, Any]:
         """
         Update opportunity status (open, won, lost, abandoned).
 
@@ -718,24 +624,15 @@ class GHLService:
             status: New status
         """
         result = await self._make_request(
-            "PUT",
-            f"/opportunities/{opportunity_id}",
-            json_data={"status": status}
+            "PUT", f"/opportunities/{opportunity_id}", json_data={"status": status}
         )
 
         if "error" in result:
             return result
 
-        return {
-            "success": True,
-            "message": f"Opportunity marked as {status}"
-        }
+        return {"success": True, "message": f"Opportunity marked as {status}"}
 
-    async def update_opportunity_value(
-        self,
-        opportunity_id: str,
-        value: float
-    ) -> Dict[str, Any]:
+    async def update_opportunity_value(self, opportunity_id: str, value: float) -> dict[str, Any]:
         """
         Update the monetary value of an opportunity.
 
@@ -744,18 +641,13 @@ class GHLService:
             value: New monetary value
         """
         result = await self._make_request(
-            "PUT",
-            f"/opportunities/{opportunity_id}",
-            json_data={"monetaryValue": value}
+            "PUT", f"/opportunities/{opportunity_id}", json_data={"monetaryValue": value}
         )
 
         if "error" in result:
             return result
 
-        return {
-            "success": True,
-            "message": f"Opportunity value updated to ${value:,.2f}"
-        }
+        return {"success": True, "message": f"Opportunity value updated to ${value:,.2f}"}
 
     # ==================== TASKS ====================
 
@@ -764,9 +656,9 @@ class GHLService:
         contact_id: str,
         title: str,
         due_date: str,
-        description: Optional[str] = None,
-        assigned_to: Optional[str] = None
-    ) -> Dict[str, Any]:
+        description: str | None = None,
+        assigned_to: str | None = None,
+    ) -> dict[str, Any]:
         """
         Create a follow-up task for a contact.
 
@@ -777,22 +669,14 @@ class GHLService:
             description: Task description
             assigned_to: User ID to assign task to
         """
-        data = {
-            "title": title,
-            "dueDate": due_date,
-            "completed": False
-        }
+        data = {"title": title, "dueDate": due_date, "completed": False}
 
         if description:
             data["body"] = description
         if assigned_to:
             data["assignedTo"] = assigned_to
 
-        result = await self._make_request(
-            "POST",
-            f"/contacts/{contact_id}/tasks",
-            json_data=data
-        )
+        result = await self._make_request("POST", f"/contacts/{contact_id}/tasks", json_data=data)
 
         if "error" in result:
             return result
@@ -800,14 +684,12 @@ class GHLService:
         return {
             "success": True,
             "message": f"Task '{title}' created successfully",
-            "task_id": result.get("task", {}).get("id")
+            "task_id": result.get("task", {}).get("id"),
         }
 
     async def get_tasks(
-        self,
-        contact_id: Optional[str] = None,
-        completed: Optional[bool] = False
-    ) -> Dict[str, Any]:
+        self, contact_id: str | None = None, completed: bool | None = False
+    ) -> dict[str, Any]:
         """
         Get tasks, optionally filtered by contact or completion status.
 
@@ -816,16 +698,11 @@ class GHLService:
             completed: Filter by completion status
         """
         if contact_id:
-            result = await self._make_request(
-                "GET",
-                f"/contacts/{contact_id}/tasks"
-            )
+            result = await self._make_request("GET", f"/contacts/{contact_id}/tasks")
         else:
             # Get tasks across all contacts
             result = await self._make_request(
-                "GET",
-                "/contacts/tasks",
-                params={"locationId": self.location_id}
+                "GET", "/contacts/tasks", params={"locationId": self.location_id}
             )
 
         if "error" in result:
@@ -846,13 +723,13 @@ class GHLService:
                     "title": t.get("title"),
                     "due_date": t.get("dueDate"),
                     "completed": t.get("completed"),
-                    "contact_id": t.get("contactId")
+                    "contact_id": t.get("contactId"),
                 }
                 for t in tasks[:10]  # Limit for voice
-            ]
+            ],
         }
 
-    async def complete_task(self, contact_id: str, task_id: str) -> Dict[str, Any]:
+    async def complete_task(self, contact_id: str, task_id: str) -> dict[str, Any]:
         """
         Mark a task as completed.
 
@@ -861,47 +738,17 @@ class GHLService:
             task_id: Task ID
         """
         result = await self._make_request(
-            "PUT",
-            f"/contacts/{contact_id}/tasks/{task_id}",
-            json_data={"completed": True}
+            "PUT", f"/contacts/{contact_id}/tasks/{task_id}", json_data={"completed": True}
         )
 
         if "error" in result:
             return result
 
-        return {
-            "success": True,
-            "message": "Task marked as completed"
-        }
-
-    async def delete_task(self, contact_id: str, task_id: str) -> Dict[str, Any]:
-        """
-        Delete a task.
-
-        Args:
-            contact_id: Contact ID
-            task_id: Task ID
-        """
-        result = await self._make_request(
-            "DELETE",
-            f"/contacts/{contact_id}/tasks/{task_id}"
-        )
-
-        if "error" in result:
-            return result
-
-        return {
-            "success": True,
-            "message": "Task deleted successfully"
-        }
+        return {"success": True, "message": "Task marked as completed"}
 
     # ==================== CONVERSATIONS (MESSAGING) ====================
 
-    async def send_sms(
-        self,
-        contact_id: str,
-        message: str
-    ) -> Dict[str, Any]:
+    async def send_sms(self, contact_id: str, message: str) -> dict[str, Any]:
         """
         Send an SMS message to a contact.
 
@@ -912,11 +759,7 @@ class GHLService:
         result = await self._make_request(
             "POST",
             "/conversations/messages",
-            json_data={
-                "type": "SMS",
-                "contactId": contact_id,
-                "message": message
-            }
+            json_data={"type": "SMS", "contactId": contact_id, "message": message},
         )
 
         if "error" in result:
@@ -925,16 +768,12 @@ class GHLService:
         return {
             "success": True,
             "message": "SMS sent successfully",
-            "message_id": result.get("messageId")
+            "message_id": result.get("messageId"),
         }
 
     async def send_email(
-        self,
-        contact_id: str,
-        subject: str,
-        body: str,
-        html: Optional[str] = None
-    ) -> Dict[str, Any]:
+        self, contact_id: str, subject: str, body: str, html: str | None = None
+    ) -> dict[str, Any]:
         """
         Send an email to a contact.
 
@@ -944,21 +783,12 @@ class GHLService:
             body: Email body (plain text)
             html: HTML body (optional)
         """
-        data = {
-            "type": "Email",
-            "contactId": contact_id,
-            "subject": subject,
-            "message": body
-        }
+        data = {"type": "Email", "contactId": contact_id, "subject": subject, "message": body}
 
         if html:
             data["html"] = html
 
-        result = await self._make_request(
-            "POST",
-            "/conversations/messages",
-            json_data=data
-        )
+        result = await self._make_request("POST", "/conversations/messages", json_data=data)
 
         if "error" in result:
             return result
@@ -966,14 +796,12 @@ class GHLService:
         return {
             "success": True,
             "message": "Email sent successfully",
-            "message_id": result.get("messageId")
+            "message_id": result.get("messageId"),
         }
 
     async def get_conversations(
-        self,
-        contact_id: Optional[str] = None,
-        limit: int = 10
-    ) -> Dict[str, Any]:
+        self, contact_id: str | None = None, limit: int = 10
+    ) -> dict[str, Any]:
         """
         Get recent conversations.
 
@@ -981,19 +809,12 @@ class GHLService:
             contact_id: Filter by contact
             limit: Maximum results
         """
-        params = {
-            "locationId": self.location_id,
-            "limit": limit
-        }
+        params = {"locationId": self.location_id, "limit": limit}
 
         if contact_id:
             params["contactId"] = contact_id
 
-        result = await self._make_request(
-            "GET",
-            "/conversations/",
-            params=params
-        )
+        result = await self._make_request("GET", "/conversations/", params=params)
 
         if "error" in result:
             return result
@@ -1009,49 +830,8 @@ class GHLService:
                     "contact_name": c.get("contactName"),
                     "last_message": c.get("lastMessageBody"),
                     "last_message_date": c.get("lastMessageDate"),
-                    "unread_count": c.get("unreadCount", 0)
+                    "unread_count": c.get("unreadCount", 0),
                 }
                 for c in conversations
-            ]
+            ],
         }
-
-    async def get_conversation_messages(
-        self,
-        conversation_id: str,
-        limit: int = 20
-    ) -> Dict[str, Any]:
-        """
-        Get messages from a specific conversation.
-
-        Args:
-            conversation_id: Conversation ID
-            limit: Maximum messages to retrieve
-        """
-        result = await self._make_request(
-            "GET",
-            f"/conversations/{conversation_id}/messages",
-            params={"limit": limit}
-        )
-
-        if "error" in result:
-            return result
-
-        messages = result.get("messages", [])
-        return {
-            "success": True,
-            "count": len(messages),
-            "messages": [
-                {
-                    "id": m.get("id"),
-                    "type": m.get("type"),
-                    "direction": m.get("direction"),
-                    "body": m.get("body"),
-                    "date": m.get("dateAdded")
-                }
-                for m in messages
-            ]
-        }
-
-
-# Singleton instance
-ghl_service = GHLService()
