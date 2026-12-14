@@ -33,6 +33,7 @@
 		111 /* Logger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Logger.swift; sourceTree = "<group>"; };
 		112 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		113 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		114 /* GPTVoice.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = GPTVoice.xcconfig; sourceTree = "<group>"; };
 		200 /* GPTVoice.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GPTVoice.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -53,8 +54,17 @@
 			isa = PBXGroup;
 			children = (
 				401 /* GPTVoice */,
+				416 /* Config */,
 				402 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		416 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				114 /* GPTVoice.xcconfig */,
+			);
+			path = Config;
 			sourceTree = "<group>";
 		};
 		401 /* GPTVoice */ = {
@@ -344,6 +354,7 @@
 		};
 		802 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 114 /* GPTVoice.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -376,6 +387,7 @@
 		};
 		803 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 114 /* GPTVoice.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;

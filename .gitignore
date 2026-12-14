@@ -19,6 +19,7 @@ xcuserdata/
 *.moved-aside
 *.xcuserstate
 *.xcscmblueprint
+GPTVoice/Config/Local.xcconfig
 
 # Swift Package Manager
 .build/

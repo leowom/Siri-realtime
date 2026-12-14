@@ -1,0 +1,10 @@
+// Build settings for the GPTVoice app target.
+
+// The backend the app calls. Info.plist passes it to the app as `BackendURL`.
+// The default reaches a backend running on this Mac, which is what the Simulator needs.
+// The empty `$()` stops the `//` in the URL from starting a comment.
+BACKEND_URL = http:/$()/localhost:8000
+
+// Optional overrides that stay out of git, for example a backend an iPhone can reach:
+//   BACKEND_URL = http:/$()/your-mac.local:8000
+#include? "Local.xcconfig"
