@@ -6,6 +6,7 @@ struct ClientEventTests {
     @Test func responseControlEvents() {
         #expect(ClientEvent.createResponse["type"] as? String == "response.create")
         #expect(ClientEvent.cancelResponse["type"] as? String == "response.cancel")
+        #expect(ClientEvent.clearOutputAudio["type"] as? String == "output_audio_buffer.clear")
     }
 
     @Test func functionCallOutputIsAConversationItem() throws {

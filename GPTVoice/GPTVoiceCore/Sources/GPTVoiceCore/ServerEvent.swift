@@ -13,14 +13,16 @@ public enum ServerEvent: Equatable {
     /// What the user said, transcribed
     /// (`conversation.item.input_audio_transcription.completed`).
     case userTranscript(String)
-    /// The next piece of the assistant's reply, as text (`response.audio_transcript.delta`).
+    /// The next piece of the assistant's reply, as text
+    /// (`response.output_audio_transcript.delta`).
     case assistantTranscriptDelta(String)
-    /// The assistant's whole reply, as text (`response.audio_transcript.done`).
+    /// The assistant's whole reply, as text (`response.output_audio_transcript.done`).
     case assistantTranscriptDone(String)
-    /// Reply audio is streaming (`response.audio.delta`).
-    case assistantAudioDelta
-    /// Reply audio has finished (`response.audio.done`).
-    case assistantAudioDone
+    /// Reply audio started streaming to the app (`output_audio_buffer.started`). Over WebRTC the
+    /// audio itself arrives on the media track, not as data-channel events.
+    case assistantAudioStarted
+    /// All the reply audio has been sent (`output_audio_buffer.stopped`).
+    case assistantAudioStopped
     /// The response is complete, with the function calls the model made, if any
     /// (`response.done`).
     case responseDone(functionCalls: [FunctionCall])
@@ -52,14 +54,14 @@ public extension ServerEvent {
             self = .speechStopped
         case "conversation.item.input_audio_transcription.completed":
             self = Self.text(json["transcript"], type: type, as: Self.userTranscript)
-        case "response.audio_transcript.delta":
+        case "response.output_audio_transcript.delta":
             self = Self.text(json["delta"], type: type, as: Self.assistantTranscriptDelta)
-        case "response.audio_transcript.done":
+        case "response.output_audio_transcript.done":
             self = Self.text(json["transcript"], type: type, as: Self.assistantTranscriptDone)
-        case "response.audio.delta":
-            self = .assistantAudioDelta
-        case "response.audio.done":
-            self = .assistantAudioDone
+        case "output_audio_buffer.started":
+            self = .assistantAudioStarted
+        case "output_audio_buffer.stopped":
+            self = .assistantAudioStopped
         case "response.done":
             self = .responseDone(functionCalls: FunctionCall.calls(inResponse: json["response"]))
         case "error":

@@ -273,6 +273,7 @@ class RealtimeService: NSObject, ObservableObject {
     /// Stops the assistant's reply.
     func interruptResponse() {
         sendEvent(ClientEvent.cancelResponse)
+        sendEvent(ClientEvent.clearOutputAudio)
     }
 
     /// Sends an event to the Realtime API over the data channel.
@@ -321,10 +322,10 @@ extension RealtimeService {
         case let .assistantTranscriptDone(transcript):
             assistantTranscript = transcript
 
-        case .assistantAudioDelta:
+        case .assistantAudioStarted:
             isSpeaking = true
 
-        case .assistantAudioDone:
+        case .assistantAudioStopped:
             isSpeaking = false
             HapticManager.shared.notification(type: .success)
 

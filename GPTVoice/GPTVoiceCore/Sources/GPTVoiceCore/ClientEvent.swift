@@ -10,6 +10,12 @@ public enum ClientEvent {
         ["type": "response.cancel"]
     }
 
+    /// Drops reply audio that has not played yet (`output_audio_buffer.clear`). Send it after
+    /// `cancelResponse` to silence the assistant at once.
+    public static var clearOutputAudio: [String: Any] {
+        ["type": "output_audio_buffer.clear"]
+    }
+
     /// Hands a function's result back to the model. Send `createResponse` afterwards so the
     /// model can use it.
     public static func functionCallOutput(callID: String, output: String) -> [String: Any] {

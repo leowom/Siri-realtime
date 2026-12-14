@@ -22,7 +22,8 @@ class VoiceAssistantViewModel: ObservableObject {
     @Published var selectedVoice: String = "alloy"
     @Published var customInstructions: String = ""
 
-    let availableVoices = ["alloy", "echo", "fable", "onyx", "nova", "shimmer"]
+    /// The built-in voices of OpenAI's Realtime models.
+    let availableVoices = ["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"]
 
     // MARK: - Private State
 
@@ -119,7 +120,8 @@ class VoiceAssistantViewModel: ObservableObject {
     }
 
     private func loadSettings() {
-        if let voice = UserDefaults.standard.string(forKey: "selectedVoice") {
+        // Older builds offered voices the Realtime models don't have; those fall back to the default.
+        if let voice = UserDefaults.standard.string(forKey: "selectedVoice"), availableVoices.contains(voice) {
             selectedVoice = voice
         }
         if let instructions = UserDefaults.standard.string(forKey: "customInstructions") {

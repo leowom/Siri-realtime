@@ -11,8 +11,8 @@ struct ServerEventTests {
         (#"{"type":"session.created","session":{"id":"sess_1"}}"#, ServerEvent.sessionCreated),
         (#"{"type":"input_audio_buffer.speech_started"}"#, .speechStarted),
         (#"{"type":"input_audio_buffer.speech_stopped"}"#, .speechStopped),
-        (#"{"type":"response.audio.delta","delta":"UklGRg=="}"#, .assistantAudioDelta),
-        (#"{"type":"response.audio.done"}"#, .assistantAudioDone),
+        (#"{"type":"output_audio_buffer.started","response_id":"resp_1"}"#, .assistantAudioStarted),
+        (#"{"type":"output_audio_buffer.stopped","response_id":"resp_1"}"#, .assistantAudioStopped),
     ])
     func parsesEventsWithoutPayload(json: String, expected: ServerEvent) {
         #expect(event(json) == expected)
@@ -24,20 +24,26 @@ struct ServerEventTests {
                 == .userTranscript("Book a demo")
         )
         #expect(
-            event(#"{"type":"response.audio_transcript.delta","delta":"Sure, "}"#)
+            event(#"{"type":"response.output_audio_transcript.delta","delta":"Sure, "}"#)
                 == .assistantTranscriptDelta("Sure, ")
         )
         #expect(
-            event(#"{"type":"response.audio_transcript.done","transcript":"Sure, booked."}"#)
+            event(#"{"type":"response.output_audio_transcript.done","transcript":"Sure, booked."}"#)
                 == .assistantTranscriptDone("Sure, booked.")
         )
     }
 
     @Test func transcriptEventsWithoutTextAreIgnored() {
         #expect(
-            event(#"{"type":"response.audio_transcript.delta"}"#)
-                == .ignored(type: "response.audio_transcript.delta")
+            event(#"{"type":"response.output_audio_transcript.delta"}"#)
+                == .ignored(type: "response.output_audio_transcript.delta")
         )
+    }
+
+    /// The beta interface's names, which OpenAI retired in May 2026, no longer match.
+    @Test(arguments: ["response.audio_transcript.delta", "response.audio.delta", "response.audio.done"])
+    func betaEventNamesAreIgnored(type: String) {
+        #expect(event(#"{"type":"\#(type)","delta":"x"}"#) == .ignored(type: type))
     }
 
     @Test func errorEventsCarryTheServerMessage() {
