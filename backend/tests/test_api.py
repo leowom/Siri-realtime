@@ -1,17 +1,35 @@
 """HTTP API tests. OpenAI is mocked with respx; GoHighLevel with a recording stand-in."""
 
 import json
+from email import policy
+from email.parser import BytesParser
 
 import httpx
 import pytest
 import respx
 
 from config import DEFAULT_INSTRUCTIONS
-from main import TokenRequest, build_session_config, cors_origins
+from main import SessionRequest, build_session_config, cors_origins
 from tests.conftest import make_settings
 
-OPENAI_SESSIONS_URL = "https://api.openai.com/v1/realtime/sessions"
-SESSION_OK = {"client_secret": {"value": "ek_test_123", "expires_at": 1_700_000_060}}
+OPENAI_CALLS_URL = "https://api.openai.com/v1/realtime/calls"
+OPENAI_CLIENT_SECRETS_URL = "https://api.openai.com/v1/realtime/client_secrets"
+SECRET_OK = {"value": "ek_test_123", "expires_at": 1_700_000_600, "session": {"type": "realtime"}}
+OFFER = "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+ANSWER = "v=0\r\no=- 7398151735217466387 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n"
+
+
+def multipart_fields(request: httpx.Request) -> dict[str, tuple[str, str]]:
+    """Map each field of a multipart/form-data request to its content type and value."""
+    head = f"Content-Type: {request.headers['Content-Type']}\r\n\r\n".encode()
+    message = BytesParser(policy=policy.default).parsebytes(head + request.content)
+    return {
+        part.get_param("name", header="content-disposition"): (
+            part.get_content_type(),
+            part.get_payload(decode=True).decode(),
+        )
+        for part in message.iter_parts()
+    }
 
 
 def test_server_starts_and_reports_healthy(client):
@@ -42,55 +60,126 @@ def test_cors_origins(setting, expected):
 
 
 def test_session_config_uses_server_defaults():
-    config = build_session_config(TokenRequest(), make_settings())
+    config = build_session_config(SessionRequest(), make_settings())
 
     assert config == {
-        "model": "gpt-4o-realtime-preview-2024-12-17",
-        "voice": "alloy",
+        "type": "realtime",
+        "model": "gpt-realtime-2.1",
         "instructions": DEFAULT_INSTRUCTIONS,
-        "input_audio_transcription": {"model": "whisper-1"},
-        "turn_detection": {
-            "type": "server_vad",
-            "threshold": 0.5,
-            "prefix_padding_ms": 300,
-            "silence_duration_ms": 500,
+        "audio": {
+            "input": {
+                "transcription": {"model": "whisper-1"},
+                "turn_detection": {
+                    "type": "server_vad",
+                    "threshold": 0.5,
+                    "prefix_padding_ms": 300,
+                    "silence_duration_ms": 500,
+                },
+            },
+            "output": {"voice": "alloy"},
         },
     }
 
 
 def test_session_config_prefers_requested_voice_and_instructions():
-    request = TokenRequest(voice="shimmer", instructions="Answer in Italian.")
+    request = SessionRequest(voice="marin", instructions="Answer in Italian.")
 
     config = build_session_config(request, make_settings())
 
-    assert config["voice"] == "shimmer"
+    assert config["audio"]["output"]["voice"] == "marin"
     assert config["instructions"] == "Answer in Italian."
 
 
 def test_session_config_has_no_tools_without_ghl_credentials():
-    config = build_session_config(TokenRequest(enable_ghl_tools=True), make_settings())
+    config = build_session_config(SessionRequest(enable_ghl_tools=True), make_settings())
 
     assert "tools" not in config
     assert "tool_choice" not in config
 
 
 def test_session_config_attaches_all_tools_when_ghl_is_configured(ghl_settings):
-    config = build_session_config(TokenRequest(), ghl_settings)
+    config = build_session_config(SessionRequest(), ghl_settings)
 
     assert len(config["tools"]) == 24
     assert config["tool_choice"] == "auto"
 
 
 def test_session_config_attaches_essential_tools_on_request(ghl_settings):
-    config = build_session_config(TokenRequest(essential_tools_only=True), ghl_settings)
+    config = build_session_config(SessionRequest(essential_tools_only=True), ghl_settings)
 
     assert len(config["tools"]) == 15
 
 
 def test_session_config_respects_disabled_tools(ghl_settings):
-    config = build_session_config(TokenRequest(enable_ghl_tools=False), ghl_settings)
+    config = build_session_config(SessionRequest(enable_ghl_tools=False), ghl_settings)
 
     assert "tools" not in config
+
+
+# ==================== SESSION ENDPOINT ====================
+
+
+@respx.mock
+def test_session_forwards_the_offer_and_returns_the_answer(client):
+    route = respx.post(OPENAI_CALLS_URL).mock(return_value=httpx.Response(201, text=ANSWER))
+
+    response = client.post(
+        "/api/realtime/session",
+        params={"voice": "marin", "instructions": "Answer in Italian."},
+        content=OFFER,
+        headers={"Content-Type": "application/sdp"},
+    )
+
+    assert response.status_code == 201
+    assert response.headers["Content-Type"] == "application/sdp"
+    assert response.text == ANSWER
+    sent = route.calls.last.request
+    assert sent.headers["Authorization"] == "Bearer sk-test"
+    fields = multipart_fields(sent)
+    assert fields["sdp"] == ("application/sdp", OFFER)
+    content_type, session = fields["session"]
+    assert content_type == "application/json"
+    assert json.loads(session) == build_session_config(
+        SessionRequest(voice="marin", instructions="Answer in Italian."), make_settings()
+    )
+
+
+@respx.mock
+def test_session_gives_the_model_the_crm_tools(ghl_client):
+    route = respx.post(OPENAI_CALLS_URL).mock(return_value=httpx.Response(201, text=ANSWER))
+
+    ghl_client.post("/api/realtime/session", content=OFFER)
+
+    session = json.loads(multipart_fields(route.calls.last.request)["session"][1])
+    assert len(session["tools"]) == 24
+    assert session["tool_choice"] == "auto"
+
+
+@respx.mock
+def test_session_rejects_a_body_that_is_not_an_sdp_offer(client):
+    response = client.post("/api/realtime/session", content="hello")
+
+    assert response.status_code == 400
+
+
+@respx.mock
+def test_session_reports_openai_errors_as_bad_gateway(client):
+    respx.post(OPENAI_CALLS_URL).mock(return_value=httpx.Response(400, text="unknown voice"))
+
+    response = client.post("/api/realtime/session", content=OFFER)
+
+    assert response.status_code == 502
+    assert "unknown voice" in response.json()["detail"]
+
+
+@respx.mock
+def test_session_reports_network_failures_as_unavailable(client):
+    respx.post(OPENAI_CALLS_URL).mock(side_effect=httpx.ConnectError("connection refused"))
+
+    response = client.post("/api/realtime/session", content=OFFER)
+
+    assert response.status_code == 503
+    assert "connection refused" in response.json()["detail"]
 
 
 # ==================== TOKEN ENDPOINT ====================
@@ -98,27 +187,29 @@ def test_session_config_respects_disabled_tools(ghl_settings):
 
 @respx.mock
 def test_token_returns_ephemeral_token(client):
-    route = respx.post(OPENAI_SESSIONS_URL).mock(return_value=httpx.Response(200, json=SESSION_OK))
+    route = respx.post(OPENAI_CLIENT_SECRETS_URL).mock(
+        return_value=httpx.Response(200, json=SECRET_OK)
+    )
 
     response = client.post("/api/realtime/token", json={"voice": "echo"})
 
     assert response.status_code == 200
     assert response.json() == {
         "token": "ek_test_123",
-        "expires_at": 1_700_000_060,
-        "model": "gpt-4o-realtime-preview-2024-12-17",
+        "expires_at": 1_700_000_600,
+        "model": "gpt-realtime-2.1",
         "voice": "echo",
     }
     sent = route.calls.last.request
     assert sent.headers["Authorization"] == "Bearer sk-test"
-    body = json.loads(sent.content)
-    assert body["voice"] == "echo"
-    assert body["turn_detection"]["type"] == "server_vad"
+    session = json.loads(sent.content)["session"]
+    assert session["audio"]["output"]["voice"] == "echo"
+    assert session["audio"]["input"]["turn_detection"]["type"] == "server_vad"
 
 
 @respx.mock
 def test_token_reports_openai_errors_as_bad_gateway(client):
-    respx.post(OPENAI_SESSIONS_URL).mock(return_value=httpx.Response(401, text="bad key"))
+    respx.post(OPENAI_CLIENT_SECRETS_URL).mock(return_value=httpx.Response(401, text="bad key"))
 
     response = client.post("/api/realtime/token", json={})
 
@@ -128,7 +219,7 @@ def test_token_reports_openai_errors_as_bad_gateway(client):
 
 @respx.mock
 def test_token_rejects_a_response_without_a_secret(client):
-    respx.post(OPENAI_SESSIONS_URL).mock(return_value=httpx.Response(200, json={}))
+    respx.post(OPENAI_CLIENT_SECRETS_URL).mock(return_value=httpx.Response(200, json={}))
 
     response = client.post("/api/realtime/token", json={})
 
@@ -138,7 +229,7 @@ def test_token_rejects_a_response_without_a_secret(client):
 
 @respx.mock
 def test_token_reports_network_failures_as_unavailable(client):
-    respx.post(OPENAI_SESSIONS_URL).mock(side_effect=httpx.ConnectError("connection refused"))
+    respx.post(OPENAI_CLIENT_SECRETS_URL).mock(side_effect=httpx.ConnectError("connection refused"))
 
     response = client.post("/api/realtime/token", json={})
 
@@ -154,7 +245,18 @@ def test_config_lists_voices_and_defaults(client):
 
     assert response.status_code == 200
     data = response.json()
-    assert data["voices"] == ["alloy", "echo", "fable", "onyx", "nova", "shimmer"]
+    assert data["voices"] == [
+        "alloy",
+        "ash",
+        "ballad",
+        "coral",
+        "echo",
+        "sage",
+        "shimmer",
+        "verse",
+        "marin",
+        "cedar",
+    ]
     assert data["default_voice"] == "alloy"
     assert data["vad_settings"] == {
         "threshold": 0.5,

@@ -24,8 +24,9 @@ class Settings(BaseSettings):
 
     # OpenAI
     openai_api_key: str
-    openai_realtime_url: str = "https://api.openai.com/v1/realtime/sessions"
-    openai_model: str = "gpt-4o-realtime-preview-2024-12-17"
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_model: str = "gpt-realtime-2.1"
+    transcription_model: str = "whisper-1"
 
     # Server
     host: str = "0.0.0.0"
