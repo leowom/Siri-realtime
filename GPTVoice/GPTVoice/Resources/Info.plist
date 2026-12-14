@@ -113,15 +113,18 @@
         </dict>
     </dict>
 
-    <!-- Backend URL (customize for your deployment) -->
+    <!-- Backend URL: the local backend by default. Set your Mac's address or a deployed backend
+         to run the app on an iPhone. -->
     <key>BackendURL</key>
-    <string>https://ios.getlingua.com</string>
+    <string>http://localhost:8000</string>
 
     <!-- App Transport Security -->
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoads</key>
         <false/>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
     </dict>
 
     <!-- Status Bar -->
