@@ -1,20 +1,18 @@
-version: '3.8'
-
 services:
   backend:
     build: ./backend
     ports:
       - "8000:8000"
-    environment:
-      - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - HOST=0.0.0.0
-      - PORT=8000
-      - ALLOWED_ORIGINS=*
-      - ASSISTANT_INSTRUCTIONS=${ASSISTANT_INSTRUCTIONS:-You are a helpful voice assistant. Be concise and direct.}
-      - DEFAULT_VOICE=${DEFAULT_VOICE:-alloy}
+    # Same settings file as a local run: copy backend/.env.example to backend/.env first.
+    env_file: ./backend/.env
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      # The slim Python image has no curl, so probe with Python itself.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
       interval: 30s
       timeout: 10s
       retries: 3
