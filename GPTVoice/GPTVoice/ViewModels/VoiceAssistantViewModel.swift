@@ -1,13 +1,12 @@
-import Foundation
 import Combine
+import Foundation
+import os
 import UIKit
 
-/// ViewModel for the Voice Assistant interface.
-/// Manages connection state, transcripts, and user interactions.
+/// Drives the voice assistant screen: the connection, the transcripts and the settings.
 @MainActor
 class VoiceAssistantViewModel: ObservableObject {
-
-    // MARK: - Published Properties
+    // MARK: - Published State
 
     @Published var isActive = false
     @Published var connectionState: RealtimeService.ConnectionState = .disconnected
@@ -15,57 +14,47 @@ class VoiceAssistantViewModel: ObservableObject {
     @Published var isSpeaking = false
     @Published var userTranscript = ""
     @Published var assistantTranscript = ""
-    @Published var audioLevel: Float = 0.0
     @Published var errorMessage: String?
     @Published var showError = false
 
-    // Settings
+    // MARK: - Settings
+
     @Published var selectedVoice: String = "alloy"
     @Published var customInstructions: String = ""
 
-    // MARK: - Available Voices
-
     let availableVoices = ["alloy", "echo", "fable", "onyx", "nova", "shimmer"]
 
-    // MARK: - Private Properties
+    // MARK: - Private State
 
-    // Lazy access to services - don't initialize until needed
+    // Computed, so the services start only when the assistant is first used.
     private var realtimeService: RealtimeService { RealtimeService.shared }
     private var audioService: AudioService { AudioService.shared }
     private var cancellables = Set<AnyCancellable>()
     private var bindingsSetup = false
 
-    // MARK: - Initialization
-
     init() {
-        // Only load lightweight settings synchronously
         loadSettings()
         setupNotifications()
-        // Defer bindings setup to first activation
     }
 
-    // MARK: - Public Methods
+    // MARK: - Actions
 
-    /// Activates the voice assistant and establishes connection.
+    /// Starts the assistant: activates the audio session and connects.
     func activate() {
         guard !isActive else { return }
 
-        print("[ViewModel] Activating voice assistant")
+        Logger.app.info("Activating the voice assistant")
         isActive = true
 
-        // Setup bindings on first activation (lazy)
         if !bindingsSetup {
             setupBindings()
             bindingsSetup = true
         }
 
-        // Keep screen awake during conversation
+        // Keep the screen on during the conversation.
         UIApplication.shared.isIdleTimerDisabled = true
 
-        // Activate audio session (non-blocking)
         audioService.activateAudioSession()
-
-        // Connect to Realtime API (non-blocking)
         realtimeService.connect(
             voice: selectedVoice,
             instructions: customInstructions.isEmpty ? nil : customInstructions
@@ -74,30 +63,24 @@ class VoiceAssistantViewModel: ObservableObject {
         HapticManager.shared.impact(style: .medium)
     }
 
-    /// Deactivates the voice assistant and disconnects.
+    /// Stops the assistant: disconnects and releases the audio session.
     func deactivate() {
         guard isActive else { return }
 
-        print("[ViewModel] Deactivating voice assistant")
+        Logger.app.info("Deactivating the voice assistant")
         isActive = false
 
-        // Allow screen to sleep
         UIApplication.shared.isIdleTimerDisabled = false
 
-        // Disconnect from Realtime API
         realtimeService.disconnect()
-
-        // Deactivate audio session
         audioService.deactivateAudioSession()
 
-        // Clear transcripts
         userTranscript = ""
         assistantTranscript = ""
 
         HapticManager.shared.impact(style: .light)
     }
 
-    /// Toggles the voice assistant on/off.
     func toggle() {
         if isActive {
             deactivate()
@@ -106,25 +89,13 @@ class VoiceAssistantViewModel: ObservableObject {
         }
     }
 
-    /// Sends a text message to the assistant.
-    func sendMessage(_ text: String) {
-        guard !text.isEmpty else { return }
-        realtimeService.sendTextMessage(text)
-        userTranscript = text
-    }
-
-    /// Interrupts the current assistant response.
+    /// Stops the assistant's reply.
     func interrupt() {
         realtimeService.interruptResponse()
         HapticManager.shared.impact(style: .rigid)
     }
 
-    /// Mutes/unmutes the microphone.
-    func setMuted(_ muted: Bool) {
-        realtimeService.setMuted(muted)
-    }
-
-    /// Retries connection after an error.
+    /// Connects again after an error.
     func retry() {
         showError = false
         errorMessage = nil
@@ -135,7 +106,6 @@ class VoiceAssistantViewModel: ObservableObject {
         )
     }
 
-    /// Dismisses the error message.
     func dismissError() {
         showError = false
         errorMessage = nil
@@ -148,10 +118,19 @@ class VoiceAssistantViewModel: ObservableObject {
         UserDefaults.standard.set(customInstructions, forKey: "customInstructions")
     }
 
-    // MARK: - Private Methods
+    private func loadSettings() {
+        if let voice = UserDefaults.standard.string(forKey: "selectedVoice") {
+            selectedVoice = voice
+        }
+        if let instructions = UserDefaults.standard.string(forKey: "customInstructions") {
+            customInstructions = instructions
+        }
+    }
 
+    // MARK: - Bindings
+
+    /// Mirrors the realtime service's state. Set up on first activation.
     private func setupBindings() {
-        // Bind to RealtimeService - only called on first activation
         realtimeService.$connectionState
             .receive(on: DispatchQueue.main)
             .assign(to: &$connectionState)
@@ -172,10 +151,6 @@ class VoiceAssistantViewModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .assign(to: &$assistantTranscript)
 
-        realtimeService.$audioLevel
-            .receive(on: DispatchQueue.main)
-            .assign(to: &$audioLevel)
-
         realtimeService.$lastError
             .receive(on: DispatchQueue.main)
             .compactMap { $0?.localizedDescription }
@@ -185,22 +160,17 @@ class VoiceAssistantViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Handle connection state changes
         $connectionState
             .sink { [weak self] state in
-                switch state {
-                case .failed:
+                if case .failed = state {
                     self?.isActive = false
                     UIApplication.shared.isIdleTimerDisabled = false
-                default:
-                    break
                 }
             }
             .store(in: &cancellables)
     }
 
     private func setupNotifications() {
-        // Listen for activation notification
         NotificationCenter.default.publisher(for: .activateVoice)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -208,7 +178,6 @@ class VoiceAssistantViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Listen for deactivation notification
         NotificationCenter.default.publisher(for: .deactivateVoice)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -216,34 +185,15 @@ class VoiceAssistantViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Listen for app becoming active
+        // A launch from a shortcut or a link starts the assistant.
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                // Check if we should auto-activate
                 if AppState.shared.shouldActivateOnLaunch {
                     AppState.shared.shouldActivateOnLaunch = false
                     self?.activate()
                 }
             }
             .store(in: &cancellables)
-
-        // Listen for app entering background
-        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                // Optionally disconnect when entering background to save battery
-                // self?.deactivate()
-            }
-            .store(in: &cancellables)
-    }
-
-    private func loadSettings() {
-        if let voice = UserDefaults.standard.string(forKey: "selectedVoice") {
-            selectedVoice = voice
-        }
-        if let instructions = UserDefaults.standard.string(forKey: "customInstructions") {
-            customInstructions = instructions
-        }
     }
 }

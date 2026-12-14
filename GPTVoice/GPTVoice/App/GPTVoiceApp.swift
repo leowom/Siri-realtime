@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Main entry point for the GPT Voice Assistant app.
-/// This app provides a voice assistant experience using OpenAI's Realtime API via WebRTC.
+/// A voice assistant that talks to OpenAI's Realtime API over WebRTC.
 @main
 struct GPTVoiceApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -16,20 +15,13 @@ struct GPTVoiceApp: App {
     }
 }
 
-/// Shared application state for managing global app behavior.
+/// App-wide state: whether a shortcut or a link asked to start the assistant.
 class AppState: ObservableObject {
     static let shared = AppState()
 
     @Published var shouldActivateOnLaunch = false
-    @Published var isFirstLaunch = true
 
-    private init() {
-        // Check if this is the first launch
-        isFirstLaunch = !UserDefaults.standard.bool(forKey: "hasLaunchedBefore")
-        if isFirstLaunch {
-            UserDefaults.standard.set(true, forKey: "hasLaunchedBefore")
-        }
-    }
+    private init() {}
 
     func activateVoiceAssistant() {
         shouldActivateOnLaunch = true

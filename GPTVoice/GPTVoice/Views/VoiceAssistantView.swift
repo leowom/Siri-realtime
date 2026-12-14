@@ -65,13 +65,13 @@ struct VoiceAssistantView: View {
 
     private var backgroundColors: [Color] {
         if viewModel.isSpeaking {
-            return [Color(hex: "1a237e"), Color(hex: "311b92")]
+            [Color(rgb: 0x1A237E), Color(rgb: 0x311B92)]
         } else if viewModel.isListening {
-            return [Color(hex: "004d40"), Color(hex: "1b5e20")]
+            [Color(rgb: 0x004D40), Color(rgb: 0x1B5E20)]
         } else if viewModel.isActive {
-            return [Color(hex: "263238"), Color(hex: "37474f")]
+            [Color(rgb: 0x263238), Color(rgb: 0x37474F)]
         } else {
-            return [Color(hex: "121212"), Color(hex: "1e1e1e")]
+            [Color(rgb: 0x121212), Color(rgb: 0x1E1E1E)]
         }
     }
 
@@ -111,28 +111,28 @@ struct VoiceAssistantView: View {
     private var statusColor: Color {
         switch viewModel.connectionState {
         case .connected:
-            return .green
+            .green
         case .connecting, .reconnecting:
-            return .yellow
+            .yellow
         case .disconnected:
-            return .gray
+            .gray
         case .failed:
-            return .red
+            .red
         }
     }
 
     private var statusText: String {
         switch viewModel.connectionState {
         case .connected:
-            return "Connected"
+            "Connected"
         case .connecting:
-            return "Connecting..."
+            "Connecting..."
         case .reconnecting:
-            return "Reconnecting..."
+            "Reconnecting..."
         case .disconnected:
-            return "Disconnected"
-        case .failed(let reason):
-            return "Failed: \(reason)"
+            "Disconnected"
+        case let .failed(reason):
+            "Failed: \(reason)"
         }
     }
 
@@ -144,8 +144,7 @@ struct VoiceAssistantView: View {
             WaveformView(
                 isActive: viewModel.isActive,
                 isListening: viewModel.isListening,
-                isSpeaking: viewModel.isSpeaking,
-                audioLevel: viewModel.audioLevel
+                isSpeaking: viewModel.isSpeaking
             )
             .frame(height: 200)
 
@@ -202,15 +201,15 @@ struct VoiceAssistantView: View {
 
     private var stateText: String {
         if viewModel.isSpeaking {
-            return "Assistant is speaking..."
+            "Assistant is speaking..."
         } else if viewModel.isListening {
-            return "Listening..."
+            "Listening..."
         } else if viewModel.connectionState == .connecting {
-            return "Connecting..."
+            "Connecting..."
         } else if viewModel.isActive {
-            return "Ready"
+            "Ready"
         } else {
-            return "Tap to start"
+            "Tap to start"
         }
     }
 
@@ -251,13 +250,13 @@ struct VoiceAssistantView: View {
 
     private var buttonGradient: LinearGradient {
         if viewModel.isActive {
-            return LinearGradient(
+            LinearGradient(
                 colors: [Color.red, Color.red.opacity(0.8)],
                 startPoint: .top,
                 endPoint: .bottom
             )
         } else {
-            return LinearGradient(
+            LinearGradient(
                 colors: [Color.blue, Color.purple],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -360,27 +359,14 @@ struct SettingsView: View {
 // MARK: - Color Extension
 
 extension Color {
-    init(hex: String) {
-        let hex = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-        var int: UInt64 = 0
-        Scanner(string: hex).scanHexInt64(&int)
-        let a, r, g, b: UInt64
-        switch hex.count {
-        case 3: // RGB (12-bit)
-            (a, r, g, b) = (255, (int >> 8) * 17, (int >> 4 & 0xF) * 17, (int & 0xF) * 17)
-        case 6: // RGB (24-bit)
-            (a, r, g, b) = (255, int >> 16, int >> 8 & 0xFF, int & 0xFF)
-        case 8: // ARGB (32-bit)
-            (a, r, g, b) = (int >> 24, int >> 16 & 0xFF, int >> 8 & 0xFF, int & 0xFF)
-        default:
-            (a, r, g, b) = (255, 0, 0, 0)
-        }
+    /// A color from a 24-bit sRGB value, such as `0x1A237E`.
+    init(rgb: UInt32) {
         self.init(
             .sRGB,
-            red: Double(r) / 255,
-            green: Double(g) / 255,
-            blue: Double(b) / 255,
-            opacity: Double(a) / 255
+            red: Double((rgb >> 16) & 0xFF) / 255,
+            green: Double((rgb >> 8) & 0xFF) / 255,
+            blue: Double(rgb & 0xFF) / 255,
+            opacity: 1
         )
     }
 }
