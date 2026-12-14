@@ -6,10 +6,14 @@ public struct BackendAPI {
 
     public let baseURL: String
 
-    /// - Parameter baseURL: The `BackendURL` value from Info.plist. `nil` means the local
-    ///   development server.
+    /// - Parameter baseURL: The `BackendURL` value from Info.plist, which the `BACKEND_URL`
+    ///   build setting fills in. `nil` or an empty value means the local development server.
     public init(baseURL: String? = nil) {
-        self.baseURL = baseURL ?? Self.defaultBaseURL
+        var value = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        while value.hasSuffix("/") {
+            value.removeLast()
+        }
+        self.baseURL = value.isEmpty ? Self.defaultBaseURL : value
     }
 
     /// Where to `POST` the SDP offer. The backend answers with the SDP answer. The voice and
@@ -26,6 +30,42 @@ public struct BackendAPI {
             components.queryItems = queryItems
         }
         return components.url
+    }
+
+    /// The request that hands the app's WebRTC offer to the backend: the SDP itself as an
+    /// `application/sdp` body, which is what `POST /api/realtime/session` expects.
+    public func realtimeSessionRequest(offerSDP: String, voice: String?, instructions: String?) -> URLRequest? {
+        guard let url = realtimeSessionURL(voice: voice, instructions: instructions) else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.httpMethod = "POST"
+        request.setValue("application/sdp", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data(offerSDP.utf8)
+        return request
+    }
+
+    /// Reads the SDP answer from the backend's reply to `realtimeSessionRequest`.
+    /// - Throws: `SessionError` unless the reply is a 200 or 201 whose body is an SDP answer.
+    public static func answerSDP(statusCode: Int, body: Data?) throws -> String {
+        guard statusCode == 200 || statusCode == 201 else {
+            throw SessionError.serverError(statusCode: statusCode)
+        }
+        guard let body, let sdp = String(data: body, encoding: .utf8), sdp.hasPrefix("v=") else {
+            throw SessionError.invalidAnswer
+        }
+        return sdp
+    }
+
+    /// Why the backend's reply to an offer can't start a session.
+    public enum SessionError: LocalizedError, Equatable {
+        case serverError(statusCode: Int)
+        case invalidAnswer
+
+        public var errorDescription: String? {
+            switch self {
+            case let .serverError(statusCode): "Server error: \(statusCode)"
+            case .invalidAnswer: "Invalid SDP response"
+            }
+        }
     }
 
     /// Where to `POST` a function call the model made.

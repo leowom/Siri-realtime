@@ -63,6 +63,69 @@ struct ServerEventTests {
         #expect(event(raw) == nil)
     }
 
+    /// One turn as the GA interface sends it over WebRTC, with every field OpenAI includes.
+    private static let conversationTurn = [
+        #"""
+        {"type":"session.created","event_id":"event_1","session":{"type":"realtime",
+         "object":"realtime.session","id":"sess_1","model":"gpt-realtime-2.1"}}
+        """#,
+        #"""
+        {"type":"input_audio_buffer.speech_started","event_id":"event_2",
+         "audio_start_ms":1000,"item_id":"item_1"}
+        """#,
+        #"""
+        {"type":"input_audio_buffer.speech_stopped","event_id":"event_3",
+         "audio_end_ms":2600,"item_id":"item_1"}
+        """#,
+        #"""
+        {"type":"conversation.item.input_audio_transcription.completed","event_id":"event_4",
+         "item_id":"item_1","content_index":0,"transcript":"Book Ada for Thursday.",
+         "usage":{"type":"duration","seconds":2}}
+        """#,
+        #"""
+        {"type":"response.output_audio_transcript.delta","event_id":"event_5","response_id":"resp_1",
+         "item_id":"item_2","output_index":0,"content_index":0,"delta":"Booked "}
+        """#,
+        #"""
+        {"type":"output_audio_buffer.started","event_id":"event_6","response_id":"resp_1"}
+        """#,
+        #"""
+        {"type":"response.output_audio_transcript.done","event_id":"event_7","response_id":"resp_1",
+         "item_id":"item_2","output_index":0,"content_index":0,"transcript":"Booked for Thursday."}
+        """#,
+        #"""
+        {"type":"response.done","event_id":"event_8","response":{"object":"realtime.response",
+         "id":"resp_1","status":"completed","output":[{"type":"function_call","id":"item_3",
+         "object":"realtime.item","status":"completed","name":"book_appointment","call_id":"call_1",
+         "arguments":"{\"contact_id\":\"c1\"}"}]}}
+        """#,
+        #"""
+        {"type":"output_audio_buffer.stopped","event_id":"event_9","response_id":"resp_1"}
+        """#,
+        #"""
+        {"type":"error","event_id":"event_10","error":{"type":"invalid_request_error",
+         "code":"invalid_value","message":"Unknown voice.","param":"session.audio.output.voice",
+         "event_id":null}}
+        """#,
+    ]
+
+    @Test func parsesAConversationTurn() {
+        #expect(Self.conversationTurn.map(event) == [
+            .sessionCreated,
+            .speechStarted,
+            .speechStopped,
+            .userTranscript("Book Ada for Thursday."),
+            .assistantTranscriptDelta("Booked "),
+            .assistantAudioStarted,
+            .assistantTranscriptDone("Booked for Thursday."),
+            .responseDone(functionCalls: [
+                FunctionCall(callID: "call_1", name: "book_appointment", arguments: ["contact_id": "c1"]),
+            ]),
+            .assistantAudioStopped,
+            .error(message: "Unknown voice."),
+        ])
+    }
+
     @Test func responseDoneWithoutFunctionCalls() {
         let json = #"""
         {"type":"response.done","response":{"output":[

@@ -14,6 +14,19 @@ struct BackendAPITests {
         #expect(BackendAPI(baseURL: "https://voice.example.com").baseURL == "https://voice.example.com")
     }
 
+    /// An unset `BACKEND_URL` build setting reaches the app as an empty string.
+    @Test(arguments: ["", "   "])
+    func blankBaseURLMeansTheLocalDevelopmentServer(baseURL: String) {
+        #expect(BackendAPI(baseURL: baseURL).baseURL == "http://localhost:8000")
+    }
+
+    @Test func trailingSlashesAreDropped() throws {
+        let url = try #require(
+            BackendAPI(baseURL: "https://voice.example.com/").realtimeSessionURL(voice: nil, instructions: nil)
+        )
+        #expect(url.absoluteString == "https://voice.example.com/api/realtime/session")
+    }
+
     @Test func sessionURLWithoutOptionsHasNoQuery() throws {
         let url = try #require(BackendAPI().realtimeSessionURL(voice: nil, instructions: nil))
         #expect(url.absoluteString == "http://localhost:8000/api/realtime/session")
@@ -33,12 +46,52 @@ struct BackendAPITests {
         #expect(url.absoluteString.contains("Be%20brief%20%26%20friendly"))
     }
 
+    // MARK: - Session handshake
+
+    @Test func sessionRequestPostsTheOfferAsSDP() throws {
+        let offer = "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+
+        let request = try #require(
+            BackendAPI(baseURL: "https://voice.example.com")
+                .realtimeSessionRequest(offerSDP: offer, voice: "marin", instructions: nil)
+        )
+
+        #expect(request.httpMethod == "POST")
+        #expect(request.url?.absoluteString == "https://voice.example.com/api/realtime/session?voice=marin")
+        #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/sdp")
+        #expect(request.httpBody == Data(offer.utf8))
+        #expect(request.timeoutInterval == 30)
+    }
+
+    @Test(arguments: [200, 201])
+    func answerIsTheBodyOfASuccessfulReply(statusCode: Int) throws {
+        let answer = "v=0\r\no=- 7398151735217466387 1 IN IP4 0.0.0.0\r\ns=-\r\n"
+
+        #expect(try BackendAPI.answerSDP(statusCode: statusCode, body: Data(answer.utf8)) == answer)
+    }
+
+    @Test func backendErrorsCarryTheStatusCode() {
+        let detail = Data(#"{"detail":"OpenAI did not accept the call"}"#.utf8)
+
+        #expect(throws: BackendAPI.SessionError.serverError(statusCode: 502)) {
+            try BackendAPI.answerSDP(statusCode: 502, body: detail)
+        }
+        #expect(BackendAPI.SessionError.serverError(statusCode: 502).localizedDescription == "Server error: 502")
+    }
+
+    @Test(arguments: [nil, Data(), Data(#"{"detail":"Not Found"}"#.utf8)])
+    func repliesWithoutAnSDPAnswerAreRejected(body: Data?) {
+        #expect(throws: BackendAPI.SessionError.invalidAnswer) {
+            try BackendAPI.answerSDP(statusCode: 201, body: body)
+        }
+    }
+
+    // MARK: - Function execution
+
     @Test func functionExecutionURL() {
         #expect(BackendAPI(baseURL: "https://voice.example.com").functionExecutionURL?.absoluteString
             == "https://voice.example.com/api/ghl/execute")
     }
-
-    // MARK: - Function execution
 
     @Test func functionExecutionBodyMatchesTheBackendModel() throws {
         let call = FunctionCall(callID: "call_9", name: "send_sms", arguments: ["contact_id": "c1"])

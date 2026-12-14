@@ -182,16 +182,12 @@ class RealtimeService: NSObject, ObservableObject {
 
     /// Posts the SDP offer to the backend and applies the SDP answer it returns.
     private func sendOfferToBackend(offer: RTCSessionDescription, voice: String?, instructions: String?) {
-        guard let url = backend.realtimeSessionURL(voice: voice, instructions: instructions) else {
+        guard let request = backend.realtimeSessionRequest(
+            offerSDP: offer.sdp, voice: voice, instructions: instructions
+        ) else {
             fail("Invalid backend URL")
             return
         }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/sdp", forHTTPHeaderField: "Content-Type")
-        request.httpBody = offer.sdp.data(using: .utf8)
-        request.timeoutInterval = 30
 
         URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             guard let self else { return }
@@ -204,28 +200,30 @@ class RealtimeService: NSObject, ObservableObject {
                 fail("Invalid response")
                 return
             }
-            guard httpResponse.statusCode == 200 || httpResponse.statusCode == 201 else {
+
+            do {
+                let sdp = try BackendAPI.answerSDP(statusCode: httpResponse.statusCode, body: data)
+                setRemoteAnswer(sdp)
+            } catch {
                 let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? "Unknown"
                 Logger.realtime.error("Backend replied \(httpResponse.statusCode): \(body, privacy: .public)")
-                fail("Server error: \(httpResponse.statusCode)")
-                return
-            }
-            guard let data, let sdp = String(data: data, encoding: .utf8) else {
-                fail("Invalid SDP response")
-                return
-            }
-
-            let answer = RTCSessionDescription(type: .answer, sdp: sdp)
-            webrtcQueue.async { [weak self] in
-                self?.peerConnection?.setRemoteDescription(answer) { error in
-                    if let error {
-                        self?.fail("Failed to set remote description", error: error)
-                        return
-                    }
-                    Logger.realtime.info("Connection established")
-                }
+                fail(error.localizedDescription)
             }
         }.resume()
+    }
+
+    /// Completes the handshake with the SDP answer OpenAI sent through the backend.
+    private func setRemoteAnswer(_ sdp: String) {
+        let answer = RTCSessionDescription(type: .answer, sdp: sdp)
+        webrtcQueue.async { [weak self] in
+            self?.peerConnection?.setRemoteDescription(answer) { error in
+                if let error {
+                    self?.fail("Failed to set remote description", error: error)
+                    return
+                }
+                Logger.realtime.info("Connection established")
+            }
+        }
     }
 
     /// Logs a connection failure and shows it in the UI.
