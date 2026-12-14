@@ -42,6 +42,10 @@ def setup_cors(app: FastAPI, settings: Settings):
     )
 
 
+# Starlette refuses middleware once the app has started, so register it at import time.
+setup_cors(app, get_settings())
+
+
 # Request/Response Models
 class TokenRequest(BaseModel):
     """Request model for token generation."""
@@ -416,15 +420,6 @@ async def ghl_status(settings: Settings = Depends(get_settings)):
         "location_id": settings.ghl_location_id if configured else None,
         "available_functions": len(get_all_ghl_tools()) if configured else 0
     }
-
-
-# Setup CORS on startup
-@app.on_event("startup")
-async def startup_event():
-    """Configure app on startup."""
-    settings = get_settings()
-    setup_cors(app, settings)
-    logger.info(f"Server starting on {settings.host}:{settings.port}")
 
 
 if __name__ == "__main__":
