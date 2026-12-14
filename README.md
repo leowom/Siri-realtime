@@ -67,6 +67,7 @@ sequenceDiagram
 | --- | --- |
 | `GPTVoice/GPTVoice/` | The SwiftUI app: views, view model, WebRTC and audio services |
 | `GPTVoice/GPTVoiceCore/` | Swift package for the Realtime protocol and the backend API, with tests |
+| `GPTVoice/Config/GPTVoice.xcconfig` | App build settings, including the backend URL |
 | `backend/main.py` | FastAPI routes |
 | `backend/ghl_tools.py` | The 24 GoHighLevel functions offered to the model |
 | `backend/ghl_service.py` | GoHighLevel API client |
@@ -113,10 +114,30 @@ Choose the **GPTVoice** scheme and an iPhone simulator, then run it. Xcode downl
 package on the first build. Tap the microphone and start talking: the Simulator uses your Mac's
 microphone.
 
-The app calls the backend at `BackendURL` in `GPTVoice/GPTVoice/Resources/Info.plist`, which is
-`http://localhost:8000`. To run on an iPhone, set it to an address the phone can reach, such as
-`http://your-mac.local:8000` or a deployed backend, and choose your team under Signing &
-Capabilities.
+The app calls the backend at the `BACKEND_URL` build setting. `GPTVoice/Config/GPTVoice.xcconfig`
+sets it to `http://localhost:8000`, which reaches the backend from step 1 because the Simulator
+shares your Mac's network.
+
+### 3. Run it on an iPhone (optional)
+
+An iPhone can't reach `localhost` on your Mac, so point the app at an address it can reach:
+
+1. Start the backend on every network interface, not only localhost:
+   `uvicorn main:app --host 0.0.0.0 --port 8000`.
+2. Create `GPTVoice/Config/Local.xcconfig`, which git ignores, with your Mac's local hostname
+   (System Settings > General > Sharing shows it):
+
+   ```
+   BACKEND_URL = http:/$()/your-mac.local:8000
+   ```
+
+   The empty `$()` stops `//` from starting an xcconfig comment. A deployed backend works the same
+   way: `BACKEND_URL = https:/$()/voice.example.com`.
+3. In Xcode, choose your team under Signing & Capabilities, then run on the iPhone. If Xcode
+   reports that the bundle identifier is taken, change it to one of your own. When iOS asks, allow
+   access to the local network.
+
+The iPhone and the Mac need to be on the same network.
 
 ### Configuration
 
@@ -153,8 +174,9 @@ pytest
 ruff check . && ruff format --check .
 ```
 
-The 96 tests cover the call relay and its multipart request to OpenAI, token minting, every
-GoHighLevel tool's schema and dispatch, the GoHighLevel client's requests, and error handling.
+The 96 tests cover the call relay and its multipart request to OpenAI (the SDP offer and the
+session config), token minting, every GoHighLevel tool's schema and dispatch, the GoHighLevel
+client's requests, and error handling.
 
 Swift package, without a simulator:
 
@@ -163,7 +185,9 @@ cd GPTVoice/GPTVoiceCore
 swift test
 ```
 
-The 20 tests cover event parsing, function-call extraction and the backend requests. SwiftLint
+The 27 tests cover the session handshake (the request that carries the SDP offer and the checks
+on the SDP answer), event parsing against a full GA conversation turn, function-call extraction
+and the function-call requests. SwiftLint
 (`swiftlint --strict`) and SwiftFormat (`swiftformat --lint .`) check the Swift code from the
 repository root.
 
@@ -172,8 +196,10 @@ Simulator build on macOS.
 
 ## Limitations
 
-- **CI never places a live call.** The tests mock OpenAI and GoHighLevel, so they check what the
-  backend sends and how it handles the answers, not the services themselves.
+- **Not tried against the live API.** Each step of the voice flow is covered by tests with
+  mocked services: the app's offer request, the backend's call to OpenAI's `/v1/realtime/calls`,
+  the SDP answer and the GA events the app reads. None of it has been run against the real
+  Realtime API.
 - **The backend has no authentication.** Anyone who can reach it can start calls on your OpenAI
   key and run CRM functions. Run it on your own machine or a private network, or put it behind an
   authenticating proxy.
