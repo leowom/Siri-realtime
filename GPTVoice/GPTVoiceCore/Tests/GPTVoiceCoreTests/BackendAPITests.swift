@@ -45,7 +45,7 @@ struct BackendAPITests {
 
         let body = try JSONSerialization.jsonObject(with: BackendAPI.functionExecutionBody(for: call))
 
-        #expect(NSDictionary(dictionary: try #require(body as? [String: Any])).isEqual(to: [
+        #expect(try NSDictionary(dictionary: #require(body as? [String: Any])).isEqual(to: [
             "function_name": "send_sms",
             "arguments": ["contact_id": "c1"],
             "call_id": "call_9",
@@ -57,7 +57,7 @@ struct BackendAPITests {
 
         let output = BackendAPI.functionOutput(fromResponse: Data(response.utf8))
 
-        #expect(NSDictionary(dictionary: try object(output)).isEqual(to: ["success": true, "count": 1]))
+        #expect(try NSDictionary(dictionary: object(output)).isEqual(to: ["success": true, "count": 1]))
     }
 
     @Test(arguments: [
