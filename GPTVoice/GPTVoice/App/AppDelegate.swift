@@ -1,43 +1,36 @@
+import os
 import UIKit
+import UserNotifications
 
-/// Notification names for app-wide events.
 extension Notification.Name {
-    /// Posted when voice assistant should be activated (e.g., from Action Button).
+    /// Asks the voice assistant to start, for example from the Action Button.
     static let activateVoice = Notification.Name("activateVoice")
 
-    /// Posted when voice assistant should be deactivated.
+    /// Asks the voice assistant to stop.
     static let deactivateVoice = Notification.Name("deactivateVoice")
 }
 
-/// AppDelegate handles application lifecycle events and Action Button integration.
+/// Handles the app's lifecycle and the Action Button integration.
 class AppDelegate: NSObject, UIApplicationDelegate {
-
     func application(
         _ application: UIApplication,
-        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+        didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        // Configure audio session for voice chat
         AudioService.shared.configureAudioSession()
-
-        // Register for remote notifications if needed
         registerForNotifications(application)
-
         return true
     }
 
     func application(
-        _ application: UIApplication,
+        _: UIApplication,
         configurationForConnecting connectingSceneSession: UISceneSession,
         options: UIScene.ConnectionOptions
     ) -> UISceneConfiguration {
-        // Check if launched from Action Button shortcut
         if let shortcutItem = options.shortcutItem {
-            handleShortcut(shortcutItem)
+            LaunchAction.handle(shortcutItem)
         }
-
-        // Check if launched from URL scheme
-        if let urlContext = options.urlContexts.first {
-            handleURL(urlContext.url)
+        if let url = options.urlContexts.first?.url {
+            LaunchAction.handle(url)
         }
 
         let config = UISceneConfiguration(
@@ -48,48 +41,13 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         return config
     }
 
-    // MARK: - Shortcut Handling
-
     func application(
-        _ application: UIApplication,
+        _: UIApplication,
         performActionFor shortcutItem: UIApplicationShortcutItem,
         completionHandler: @escaping (Bool) -> Void
     ) {
-        let handled = handleShortcut(shortcutItem)
-        completionHandler(handled)
+        completionHandler(LaunchAction.handle(shortcutItem))
     }
-
-    @discardableResult
-    private func handleShortcut(_ shortcutItem: UIApplicationShortcutItem) -> Bool {
-        switch shortcutItem.type {
-        case "com.gptvoice.activate", "VoiceActivateAction":
-            // Activate voice assistant
-            DispatchQueue.main.async {
-                AppState.shared.activateVoiceAssistant()
-            }
-            return true
-        default:
-            return false
-        }
-    }
-
-    // MARK: - URL Handling
-
-    private func handleURL(_ url: URL) {
-        // Handle gptvoice:// URL scheme
-        guard url.scheme == "gptvoice" else { return }
-
-        switch url.host {
-        case "activate":
-            DispatchQueue.main.async {
-                AppState.shared.activateVoiceAssistant()
-            }
-        default:
-            break
-        }
-    }
-
-    // MARK: - Notifications
 
     private func registerForNotifications(_ application: UIApplication) {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
@@ -102,53 +60,56 @@ class AppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
-/// SceneDelegate handles scene lifecycle events.
+/// Handles the scene's lifecycle.
 class SceneDelegate: NSObject, UIWindowSceneDelegate {
-
     func scene(
-        _ scene: UIScene,
-        willConnectTo session: UISceneSession,
+        _: UIScene,
+        willConnectTo _: UISceneSession,
         options connectionOptions: UIScene.ConnectionOptions
     ) {
-        // Handle any pending shortcuts
         if let shortcutItem = connectionOptions.shortcutItem {
-            handleShortcut(shortcutItem)
+            LaunchAction.handle(shortcutItem)
         }
     }
 
     func windowScene(
-        _ windowScene: UIWindowScene,
+        _: UIWindowScene,
         performActionFor shortcutItem: UIApplicationShortcutItem,
         completionHandler: @escaping (Bool) -> Void
     ) {
-        let handled = handleShortcut(shortcutItem)
-        completionHandler(handled)
+        completionHandler(LaunchAction.handle(shortcutItem))
     }
 
-    func sceneDidBecomeActive(_ scene: UIScene) {
-        // Resume audio session when app becomes active
+    func sceneDidBecomeActive(_: UIScene) {
         AudioService.shared.activateAudioSession()
     }
+}
 
-    func sceneWillResignActive(_ scene: UIScene) {
-        // Audio continues in background if needed
-    }
+/// The home screen quick action and the `gptvoice://activate` link, which both start the
+/// assistant.
+enum LaunchAction {
+    /// The quick action's type in Info.plist, and the type the Action Button shortcut uses.
+    private static let shortcutTypes: Set<String> = ["com.gptvoice.activate", "VoiceActivateAction"]
 
-    func sceneDidEnterBackground(_ scene: UIScene) {
-        // Optionally disconnect to save battery
-        // RealtimeService.shared.disconnect()
-    }
-
+    /// Starts the assistant if `shortcutItem` is the app's quick action.
+    /// - Returns: Whether the shortcut was the app's.
     @discardableResult
-    private func handleShortcut(_ shortcutItem: UIApplicationShortcutItem) -> Bool {
-        switch shortcutItem.type {
-        case "com.gptvoice.activate", "VoiceActivateAction":
-            DispatchQueue.main.async {
-                AppState.shared.activateVoiceAssistant()
-            }
-            return true
-        default:
-            return false
+    static func handle(_ shortcutItem: UIApplicationShortcutItem) -> Bool {
+        guard shortcutTypes.contains(shortcutItem.type) else { return false }
+        activate()
+        return true
+    }
+
+    /// Starts the assistant if `url` is `gptvoice://activate`.
+    static func handle(_ url: URL) {
+        guard url.scheme == "gptvoice", url.host == "activate" else { return }
+        activate()
+    }
+
+    private static func activate() {
+        Logger.app.info("Launched to start the assistant")
+        DispatchQueue.main.async {
+            AppState.shared.activateVoiceAssistant()
         }
     }
 }

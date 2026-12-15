@@ -1,0 +1,5 @@
+# SwiftFormat settings for the iOS app and the GPTVoiceCore package.
+# Run `swiftformat .` from the repository root; CI runs `swiftformat --lint .`.
+--swiftversion 5.9
+--maxwidth 120
+--exclude backend,GPTVoice/GPTVoiceCore/.build

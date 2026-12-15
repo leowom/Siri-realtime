@@ -56,6 +56,8 @@
     <!-- Privacy Descriptions -->
     <key>NSMicrophoneUsageDescription</key>
     <string>GPT Voice needs microphone access to hear your voice and provide voice assistant features.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>GPT Voice connects to its backend on your local network.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>GPT Voice uses speech recognition to transcribe your voice input.</string>
 
@@ -113,15 +115,17 @@
         </dict>
     </dict>
 
-    <!-- Backend URL (customize for your deployment) -->
+    <!-- Backend URL, from the BACKEND_URL build setting in Config/GPTVoice.xcconfig -->
     <key>BackendURL</key>
-    <string>https://ios.getlingua.com</string>
+    <string>$(BACKEND_URL)</string>
 
     <!-- App Transport Security -->
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoads</key>
         <false/>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
     </dict>
 
     <!-- Status Bar -->

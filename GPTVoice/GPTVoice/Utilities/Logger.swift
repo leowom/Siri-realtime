@@ -1,111 +1,23 @@
 import Foundation
-import os.log
+import os
 
-/// Centralized logging utility for the app.
-/// Uses os.log for efficient, privacy-aware logging.
-enum Logger {
-
-    // MARK: - Log Categories
-
+/// The app's log categories. Read them in Console.app or with `log stream --predicate
+/// 'subsystem == "com.gptvoice.app"'`.
+extension Logger {
     private static let subsystem = Bundle.main.bundleIdentifier ?? "com.gptvoice"
 
-    private static let general = OSLog(subsystem: subsystem, category: "general")
-    private static let network = OSLog(subsystem: subsystem, category: "network")
-    private static let webrtc = OSLog(subsystem: subsystem, category: "webrtc")
-    private static let audio = OSLog(subsystem: subsystem, category: "audio")
-    private static let ui = OSLog(subsystem: subsystem, category: "ui")
+    /// The voice assistant's lifecycle: activation, deactivation, launch shortcuts.
+    static let app = Logger(subsystem: subsystem, category: "app")
 
-    // MARK: - Log Categories Enum
+    /// The audio session: configuration, routing, interruptions.
+    static let audio = Logger(subsystem: subsystem, category: "audio")
 
-    enum Category {
-        case general
-        case network
-        case webrtc
-        case audio
-        case ui
+    /// The WebRTC connection, the Realtime API events and the function calls.
+    static let realtime = Logger(subsystem: subsystem, category: "realtime")
 
-        var osLog: OSLog {
-            switch self {
-            case .general: return Logger.general
-            case .network: return Logger.network
-            case .webrtc: return Logger.webrtc
-            case .audio: return Logger.audio
-            case .ui: return Logger.ui
-            }
-        }
-    }
-
-    // MARK: - Logging Methods
-
-    /// Log debug information (only in DEBUG builds).
-    static func debug(_ message: String, category: Category = .general) {
-        #if DEBUG
-        os_log(.debug, log: category.osLog, "%{public}@", message)
-        #endif
-    }
-
-    /// Log general information.
-    static func info(_ message: String, category: Category = .general) {
-        os_log(.info, log: category.osLog, "%{public}@", message)
-    }
-
-    /// Log warnings.
-    static func warning(_ message: String, category: Category = .general) {
-        os_log(.default, log: category.osLog, "⚠️ %{public}@", message)
-    }
-
-    /// Log errors.
-    static func error(_ message: String, category: Category = .general) {
-        os_log(.error, log: category.osLog, "❌ %{public}@", message)
-    }
-
-    /// Log faults (critical errors).
-    static func fault(_ message: String, category: Category = .general) {
-        os_log(.fault, log: category.osLog, "🔥 %{public}@", message)
-    }
-
-    // MARK: - Convenience Methods
-
-    /// Log network request.
-    static func networkRequest(_ url: String, method: String = "GET") {
-        debug("[\(method)] \(url)", category: .network)
-    }
-
-    /// Log network response.
-    static func networkResponse(_ url: String, statusCode: Int) {
-        let emoji = (200...299).contains(statusCode) ? "✅" : "❌"
-        debug("\(emoji) [\(statusCode)] \(url)", category: .network)
-    }
-
-    /// Log WebRTC event.
-    static func webrtcEvent(_ event: String) {
-        debug("[WebRTC] \(event)", category: .webrtc)
-    }
-
-    /// Log audio event.
-    static func audioEvent(_ event: String) {
-        debug("[Audio] \(event)", category: .audio)
-    }
-
-    // MARK: - Performance Logging
-
-    /// Measure and log execution time of a closure.
-    @discardableResult
-    static func measure<T>(_ label: String, category: Category = .general, block: () throws -> T) rethrows -> T {
-        let start = CFAbsoluteTimeGetCurrent()
-        let result = try block()
-        let duration = CFAbsoluteTimeGetCurrent() - start
-        debug("[\(label)] completed in \(String(format: "%.3f", duration * 1000))ms", category: category)
-        return result
-    }
-
-    /// Measure and log execution time of an async closure.
-    @discardableResult
-    static func measureAsync<T>(_ label: String, category: Category = .general, block: () async throws -> T) async rethrows -> T {
-        let start = CFAbsoluteTimeGetCurrent()
-        let result = try await block()
-        let duration = CFAbsoluteTimeGetCurrent() - start
-        debug("[\(label)] completed in \(String(format: "%.3f", duration * 1000))ms", category: category)
-        return result
+    /// Logs a failure: `message`, then the error's description. Both stay readable in release
+    /// builds, where interpolated values are redacted by default.
+    func error(_ message: String, _ error: Error) {
+        self.error("\(message, privacy: .public): \(error.localizedDescription, privacy: .public)")
     }
 }

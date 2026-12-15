@@ -1,0 +1,22 @@
+# SwiftLint settings for the iOS app and the GPTVoiceCore package.
+# Run `swiftlint` from the repository root; CI runs `swiftlint --strict`.
+included:
+  - GPTVoice
+excluded:
+  - GPTVoice/GPTVoiceCore/.build
+
+disabled_rules:
+  # SwiftFormat adds trailing commas to multi-line collections.
+  - trailing_comma
+
+cyclomatic_complexity:
+  # A switch over the Realtime API's events has one case per event.
+  ignores_case_statements: true
+
+file_length:
+  # RealtimeService keeps the WebRTC session and its delegate callbacks in one file.
+  warning: 500
+
+line_length:
+  warning: 120
+  error: 160

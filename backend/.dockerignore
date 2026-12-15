@@ -1,0 +1,12 @@
+# Keep secrets and local tooling out of the image.
+.env
+.env.*
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+tests/
+requirements-dev.txt
+pyproject.toml

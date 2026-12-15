@@ -1,44 +1,26 @@
-import Foundation
-import WebRTC
 import Combine
+import Foundation
+import GPTVoiceCore
+import os
+import WebRTC
 
-/// Service responsible for managing WebRTC connection to OpenAI's Realtime API.
-/// All WebRTC operations run on a dedicated background queue to avoid UI blocking.
+/// Talks to the OpenAI Realtime API over WebRTC and publishes the conversation's state.
+///
+/// The app sends its SDP offer to the backend, which adds the API key, forwards the offer to
+/// OpenAI and returns the answer. Audio then flows over the peer connection, and events over
+/// the `oai-events` data channel. Every WebRTC call runs on a dedicated serial queue, so none
+/// of them blocks the main thread. The published properties change on the main thread.
 class RealtimeService: NSObject, ObservableObject {
-
-    // MARK: - Singleton
-
     static let shared = RealtimeService()
 
-    // MARK: - Published Properties
+    // MARK: - Published State
 
     @Published var connectionState: ConnectionState = .disconnected
     @Published var isListening = false
     @Published var isSpeaking = false
     @Published var userTranscript = ""
     @Published var assistantTranscript = ""
-    @Published var audioLevel: Float = 0.0
     @Published var lastError: RealtimeError?
-    @Published var pendingFunctionCall: FunctionCall?
-    @Published var isExecutingFunction = false
-
-    // MARK: - Function Call Model
-
-    struct FunctionCall: Identifiable {
-        let id: String  // call_id from OpenAI
-        let name: String
-        let arguments: [String: Any]
-
-        var argumentsJSON: String {
-            guard let data = try? JSONSerialization.data(withJSONObject: arguments),
-                  let string = String(data: data, encoding: .utf8) else {
-                return "{}"
-            }
-            return string
-        }
-    }
-
-    // MARK: - Connection State
 
     enum ConnectionState: Equatable {
         case disconnected
@@ -46,90 +28,48 @@ class RealtimeService: NSObject, ObservableObject {
         case connected
         case reconnecting
         case failed(String)
-
-        var isConnected: Bool {
-            self == .connected
-        }
     }
 
-    // MARK: - Errors
-
     enum RealtimeError: LocalizedError {
-        case tokenFailed(Error)
         case connectionFailed(String)
-        case sdpCreationFailed
-        case sdpExchangeFailed(String)
         case dataChannelFailed
-        case disconnected
 
         var errorDescription: String? {
             switch self {
-            case .tokenFailed(let error):
-                return "Failed to get token: \(error.localizedDescription)"
-            case .connectionFailed(let reason):
-                return "Connection failed: \(reason)"
-            case .sdpCreationFailed:
-                return "Failed to create SDP offer"
-            case .sdpExchangeFailed(let reason):
-                return "SDP exchange failed: \(reason)"
+            case let .connectionFailed(reason):
+                "Connection failed: \(reason)"
             case .dataChannelFailed:
-                return "Data channel creation failed"
-            case .disconnected:
-                return "Disconnected from server"
+                "Data channel creation failed"
             }
         }
     }
 
-    // MARK: - Private Properties
+    // MARK: - Private State
+
+    private let backend = BackendAPI(
+        baseURL: Bundle.main.object(forInfoDictionaryKey: "BackendURL") as? String
+    )
+
+    /// The queue for every WebRTC call. None of them runs on the main thread.
+    private let webrtcQueue = DispatchQueue(label: "com.gptvoice.webrtc", qos: .userInitiated)
+
+    private var factory: RTCPeerConnectionFactory?
+    private var config: RTCConfiguration?
+    private var isInitialized = false
 
     private var peerConnection: RTCPeerConnection?
     private var dataChannel: RTCDataChannel?
     private var localAudioTrack: RTCAudioTrack?
 
-    private var factory: RTCPeerConnectionFactory?
-    private var config: RTCConfiguration?
-
-    // Dedicated queue for ALL WebRTC operations - never touch WebRTC from main thread
-    private let webrtcQueue = DispatchQueue(label: "com.gptvoice.webrtc", qos: .userInitiated)
-
-    private var cancellables = Set<AnyCancellable>()
-    private var reconnectAttempts = 0
-    private let maxReconnectAttempts = 3
-    private var isInitialized = false
-
-    // Backend URL for unified interface
-    private var backendURL: String {
-        if let configuredURL = Bundle.main.object(forInfoDictionaryKey: "BackendURL") as? String {
-            return configuredURL
-        }
-        return "http://localhost:8000"
-    }
-
-    // MARK: - Initialization
-
-    override init() {
-        super.init()
-        print("[RealtimeService] Created (lazy initialization)")
-    }
-
-    deinit {
-        disconnect()
-    }
-
-    // Lazy initialization of WebRTC - called on background queue
+    /// Sets up WebRTC the first time the app connects. Runs on `webrtcQueue`.
     private func initializeWebRTCIfNeeded() {
         guard !isInitialized else { return }
         isInitialized = true
 
-        print("[RealtimeService] Initializing WebRTC on background queue...")
-
         RTCInitializeSSL()
-
-        let encoderFactory = RTCDefaultVideoEncoderFactory()
-        let decoderFactory = RTCDefaultVideoDecoderFactory()
         factory = RTCPeerConnectionFactory(
-            encoderFactory: encoderFactory,
-            decoderFactory: decoderFactory
+            encoderFactory: RTCDefaultVideoEncoderFactory(),
+            decoderFactory: RTCDefaultVideoDecoderFactory()
         )
 
         let rtcConfig = RTCConfiguration()
@@ -138,233 +78,185 @@ class RealtimeService: NSObject, ObservableObject {
         rtcConfig.bundlePolicy = .maxBundle
         rtcConfig.rtcpMuxPolicy = .require
         rtcConfig.tcpCandidatePolicy = .disabled
-        rtcConfig.iceServers = [
-            RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302"])
-        ]
+        rtcConfig.iceServers = [RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302"])]
         config = rtcConfig
 
-        print("[RealtimeService] WebRTC initialized")
+        Logger.realtime.debug("WebRTC initialized")
     }
 
-    // MARK: - Public Methods
+    // MARK: - Connection
 
-    /// Connects to OpenAI Realtime API using WebRTC.
-    /// This method returns immediately - connection happens in background.
+    /// Starts connecting and returns at once. The connection is set up in the background.
     func connect(voice: String? = nil, instructions: String? = nil) {
-        // Update UI state immediately on main thread
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            guard self.connectionState != .connecting else {
-                print("[RealtimeService] Already connecting...")
+            guard let self else { return }
+            guard connectionState != .connecting else {
+                Logger.realtime.debug("Already connecting")
                 return
             }
-            self.connectionState = .connecting
-            self.lastError = nil
-            self.userTranscript = ""
-            self.assistantTranscript = ""
+            connectionState = .connecting
+            lastError = nil
+            userTranscript = ""
+            assistantTranscript = ""
         }
 
-        print("[RealtimeService] Starting connection...")
-
-        // All WebRTC work happens on background queue
+        Logger.realtime.info("Connecting")
         webrtcQueue.async { [weak self] in
             self?.performConnection(voice: voice, instructions: instructions)
         }
     }
 
+    /// Sets up the peer connection and sends the offer. Runs on `webrtcQueue`.
     private func performConnection(voice: String?, instructions: String?) {
-        // Initialize WebRTC if needed (on background queue)
         initializeWebRTCIfNeeded()
 
-        guard let factory = factory, let config = config else {
-            updateStateOnMain(.failed("WebRTC not initialized"))
+        guard let factory, let config else {
+            fail("WebRTC not initialized")
             return
         }
 
         do {
-            // 1. Create peer connection
-            print("[RealtimeService] Step 1: Creating peer connection...")
-            let constraints = RTCMediaConstraints(
-                mandatoryConstraints: nil,
-                optionalConstraints: nil
-            )
-
-            guard let pc = factory.peerConnection(
-                with: config,
-                constraints: constraints,
-                delegate: self
-            ) else {
-                throw RealtimeError.connectionFailed("Failed to create peer connection")
-            }
-            peerConnection = pc
-
-            // 2. Create audio track
-            print("[RealtimeService] Step 2: Creating audio track...")
-            let audioConstraints = RTCMediaConstraints(
-                mandatoryConstraints: nil,
-                optionalConstraints: nil
-            )
-            let audioSource = factory.audioSource(with: audioConstraints)
-            let audioTrack = factory.audioTrack(with: audioSource, trackId: "audio0")
-            audioTrack.isEnabled = true
-            localAudioTrack = audioTrack
-            pc.add(audioTrack, streamIds: ["stream0"])
-
-            // 3. Create data channel
-            print("[RealtimeService] Step 3: Creating data channel...")
-            let dataChannelConfig = RTCDataChannelConfiguration()
-            dataChannelConfig.isOrdered = true
-
-            guard let dc = pc.dataChannel(forLabel: "oai-events", configuration: dataChannelConfig) else {
-                throw RealtimeError.dataChannelFailed
-            }
-            dc.delegate = self
-            dataChannel = dc
-
-            print("[RealtimeService] Step 4: Creating SDP offer...")
-
-            // 4. Create offer (callback-based, non-blocking)
-            let offerConstraints = RTCMediaConstraints(
-                mandatoryConstraints: [
-                    "OfferToReceiveAudio": "true",
-                    "OfferToReceiveVideo": "false"
-                ],
-                optionalConstraints: nil
-            )
-
-            pc.offer(for: offerConstraints) { [weak self] sdp, error in
-                guard let self = self else { return }
-
-                if let error = error {
-                    print("[RealtimeService] Failed to create offer: \(error)")
-                    self.updateStateOnMain(.failed("Failed to create offer"))
-                    return
-                }
-
-                guard let offer = sdp else {
-                    self.updateStateOnMain(.failed("No SDP offer"))
-                    return
-                }
-
-                print("[RealtimeService] Step 5: Setting local description...")
-
-                pc.setLocalDescription(offer) { [weak self] error in
-                    guard let self = self else { return }
-
-                    if let error = error {
-                        print("[RealtimeService] Failed to set local description: \(error)")
-                        self.updateStateOnMain(.failed("Failed to set local description"))
-                        return
-                    }
-
-                    print("[RealtimeService] Step 6: Sending to backend...")
-                    self.sendOfferToBackend(offer: offer, voice: voice, instructions: instructions)
-                }
-            }
-
+            let connection = try makePeerConnection(factory: factory, config: config)
+            createOffer(on: connection, voice: voice, instructions: instructions)
         } catch {
-            print("[RealtimeService] Connection error: \(error)")
-            updateStateOnMain(.failed(error.localizedDescription))
+            fail(error.localizedDescription)
         }
     }
 
+    /// Creates the peer connection with the microphone's audio track and the `oai-events` data
+    /// channel. Runs on `webrtcQueue`.
+    private func makePeerConnection(
+        factory: RTCPeerConnectionFactory,
+        config: RTCConfiguration
+    ) throws -> RTCPeerConnection {
+        let noConstraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        let connection = factory.peerConnection(with: config, constraints: noConstraints, delegate: self)
+        guard let connection else {
+            throw RealtimeError.connectionFailed("Failed to create peer connection")
+        }
+        peerConnection = connection
+
+        let audioTrack = factory.audioTrack(with: factory.audioSource(with: noConstraints), trackId: "audio0")
+        audioTrack.isEnabled = true
+        localAudioTrack = audioTrack
+        connection.add(audioTrack, streamIds: ["stream0"])
+
+        let channelConfig = RTCDataChannelConfiguration()
+        channelConfig.isOrdered = true
+        guard let channel = connection.dataChannel(forLabel: "oai-events", configuration: channelConfig) else {
+            throw RealtimeError.dataChannelFailed
+        }
+        channel.delegate = self
+        dataChannel = channel
+
+        return connection
+    }
+
+    /// Creates the SDP offer, sets it as the local description and sends it to the backend.
+    private func createOffer(on connection: RTCPeerConnection, voice: String?, instructions: String?) {
+        let constraints = RTCMediaConstraints(
+            mandatoryConstraints: ["OfferToReceiveAudio": "true", "OfferToReceiveVideo": "false"],
+            optionalConstraints: nil
+        )
+        connection.offer(for: constraints) { [weak self] sdp, error in
+            guard let self else { return }
+            if let error {
+                fail("Failed to create offer", error: error)
+                return
+            }
+            guard let offer = sdp else {
+                fail("No SDP offer")
+                return
+            }
+
+            connection.setLocalDescription(offer) { [weak self] error in
+                guard let self else { return }
+                if let error {
+                    fail("Failed to set local description", error: error)
+                    return
+                }
+                sendOfferToBackend(offer: offer, voice: voice, instructions: instructions)
+            }
+        }
+    }
+
+    /// Posts the SDP offer to the backend and applies the SDP answer it returns.
     private func sendOfferToBackend(offer: RTCSessionDescription, voice: String?, instructions: String?) {
-        guard var urlComponents = URLComponents(string: "\(backendURL)/api/realtime/session") else {
-            updateStateOnMain(.failed("Invalid backend URL"))
+        guard let request = backend.realtimeSessionRequest(
+            offerSDP: offer.sdp, voice: voice, instructions: instructions
+        ) else {
+            fail("Invalid backend URL")
             return
         }
-
-        var queryItems: [URLQueryItem] = []
-        if let voice = voice {
-            queryItems.append(URLQueryItem(name: "voice", value: voice))
-        }
-        if let instructions = instructions {
-            queryItems.append(URLQueryItem(name: "instructions", value: instructions))
-        }
-        if !queryItems.isEmpty {
-            urlComponents.queryItems = queryItems
-        }
-
-        guard let url = urlComponents.url else {
-            updateStateOnMain(.failed("Invalid URL"))
-            return
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/sdp", forHTTPHeaderField: "Content-Type")
-        request.httpBody = offer.sdp.data(using: .utf8)
-        request.timeoutInterval = 30
 
         URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-            guard let self = self else { return }
+            guard let self else { return }
 
-            if let error = error {
-                print("[RealtimeService] Network error: \(error)")
-                self.updateStateOnMain(.failed("Network error"))
+            if let error {
+                fail("Network error", error: error)
                 return
             }
-
             guard let httpResponse = response as? HTTPURLResponse else {
-                self.updateStateOnMain(.failed("Invalid response"))
+                fail("Invalid response")
                 return
             }
 
-            print("[RealtimeService] Backend response: \(httpResponse.statusCode)")
-
-            guard httpResponse.statusCode == 200 || httpResponse.statusCode == 201 else {
-                let errorMsg = data.flatMap { String(data: $0, encoding: .utf8) } ?? "Unknown"
-                print("[RealtimeService] Backend error: \(errorMsg)")
-                self.updateStateOnMain(.failed("Server error: \(httpResponse.statusCode)"))
-                return
-            }
-
-            guard let data = data, let sdpString = String(data: data, encoding: .utf8) else {
-                self.updateStateOnMain(.failed("Invalid SDP response"))
-                return
-            }
-
-            print("[RealtimeService] Step 7: Got SDP answer, setting remote description...")
-
-            let answer = RTCSessionDescription(type: .answer, sdp: sdpString)
-
-            self.webrtcQueue.async {
-                self.peerConnection?.setRemoteDescription(answer) { [weak self] error in
-                    if let error = error {
-                        print("[RealtimeService] Failed to set remote description: \(error)")
-                        self?.updateStateOnMain(.failed("Failed to set remote description"))
-                        return
-                    }
-                    print("[RealtimeService] Step 8: Connection established!")
-                }
+            do {
+                let sdp = try BackendAPI.answerSDP(statusCode: httpResponse.statusCode, body: data)
+                setRemoteAnswer(sdp)
+            } catch {
+                let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? "Unknown"
+                Logger.realtime.error("Backend replied \(httpResponse.statusCode): \(body, privacy: .public)")
+                fail(error.localizedDescription)
             }
         }.resume()
+    }
+
+    /// Completes the handshake with the SDP answer OpenAI sent through the backend.
+    private func setRemoteAnswer(_ sdp: String) {
+        let answer = RTCSessionDescription(type: .answer, sdp: sdp)
+        webrtcQueue.async { [weak self] in
+            self?.peerConnection?.setRemoteDescription(answer) { error in
+                if let error {
+                    self?.fail("Failed to set remote description", error: error)
+                    return
+                }
+                Logger.realtime.info("Connection established")
+            }
+        }
+    }
+
+    /// Logs a connection failure and shows it in the UI.
+    private func fail(_ reason: String, error: Error? = nil) {
+        if let error {
+            Logger.realtime.error(reason, error)
+        } else {
+            Logger.realtime.error("\(reason, privacy: .public)")
+        }
+        updateStateOnMain(.failed(reason))
     }
 
     private func updateStateOnMain(_ state: ConnectionState) {
         DispatchQueue.main.async { [weak self] in
             self?.connectionState = state
-            if case .failed(let msg) = state {
-                self?.lastError = .connectionFailed(msg)
+            if case let .failed(message) = state {
+                self?.lastError = .connectionFailed(message)
             }
         }
     }
 
-    /// Disconnects from the Realtime API.
+    /// Closes the connection.
     func disconnect() {
         webrtcQueue.async { [weak self] in
-            guard let self = self else { return }
+            guard let self else { return }
+            Logger.realtime.info("Disconnecting")
 
-            print("[RealtimeService] Disconnecting...")
-
-            self.localAudioTrack?.isEnabled = false
-            self.localAudioTrack = nil
-
-            self.dataChannel?.close()
-            self.dataChannel = nil
-
-            self.peerConnection?.close()
-            self.peerConnection = nil
+            localAudioTrack?.isEnabled = false
+            localAudioTrack = nil
+            dataChannel?.close()
+            dataChannel = nil
+            peerConnection?.close()
+            peerConnection = nil
 
             DispatchQueue.main.async {
                 self.connectionState = .disconnected
@@ -374,76 +266,88 @@ class RealtimeService: NSObject, ObservableObject {
         }
     }
 
-    /// Sends an event to the Realtime API via data channel.
-    func sendEvent(_ event: [String: Any]) {
+    // MARK: - Client Events
+
+    /// Stops the assistant's reply.
+    func interruptResponse() {
+        sendEvent(ClientEvent.cancelResponse)
+        sendEvent(ClientEvent.clearOutputAudio)
+    }
+
+    /// Sends an event to the Realtime API over the data channel.
+    private func sendEvent(_ event: [String: Any]) {
         webrtcQueue.async { [weak self] in
-            guard let self = self,
-                  let dataChannel = self.dataChannel,
-                  dataChannel.readyState == .open else {
-                print("[RealtimeService] Data channel not ready")
+            guard let dataChannel = self?.dataChannel, dataChannel.readyState == .open else {
+                Logger.realtime.error("Data channel not ready")
                 return
             }
-
             do {
                 let data = try JSONSerialization.data(withJSONObject: event)
-                let buffer = RTCDataBuffer(data: data, isBinary: false)
-                dataChannel.sendData(buffer)
-                print("[RealtimeService] Sent event: \(event["type"] ?? "unknown")")
+                dataChannel.sendData(RTCDataBuffer(data: data, isBinary: false))
+                Logger.realtime.debug("Sent \(event["type"] as? String ?? "unknown", privacy: .public)")
             } catch {
-                print("[RealtimeService] Failed to send event: \(error)")
+                Logger.realtime.error("Failed to send an event", error)
             }
         }
     }
+}
 
-    /// Sends a text message to the assistant.
-    func sendTextMessage(_ text: String) {
-        let event: [String: Any] = [
-            "type": "conversation.item.create",
-            "item": [
-                "type": "message",
-                "role": "user",
-                "content": [
-                    [
-                        "type": "input_text",
-                        "text": text
-                    ]
-                ]
-            ]
-        ]
-        sendEvent(event)
-        sendEvent(["type": "response.create"])
-    }
+// MARK: - Server Events and Function Calls
 
-    /// Interrupts the current assistant response.
-    func interruptResponse() {
-        sendEvent(["type": "response.cancel"])
-    }
+extension RealtimeService {
+    /// Updates the published state for an event. Runs on the main thread.
+    private func handle(_ event: ServerEvent) {
+        switch event {
+        case .sessionCreated:
+            connectionState = .connected
+            isListening = true
+            HapticManager.shared.notification(type: .success)
 
-    /// Mutes/unmutes the local audio track.
-    func setMuted(_ muted: Bool) {
-        webrtcQueue.async { [weak self] in
-            self?.localAudioTrack?.isEnabled = !muted
-            DispatchQueue.main.async {
-                self?.isListening = !muted
-            }
+        case .speechStarted:
+            isListening = true
+            isSpeaking = false
+            HapticManager.shared.impact(style: .light)
+
+        case .speechStopped:
+            isListening = false
+
+        case let .userTranscript(transcript):
+            userTranscript = transcript
+
+        case let .assistantTranscriptDelta(delta):
+            assistantTranscript += delta
+
+        case let .assistantTranscriptDone(transcript):
+            assistantTranscript = transcript
+
+        case .assistantAudioStarted:
+            isSpeaking = true
+
+        case .assistantAudioStopped:
+            isSpeaking = false
+            HapticManager.shared.notification(type: .success)
+
+        case let .responseDone(functionCalls):
+            isSpeaking = false
+            assistantTranscript = ""
+            functionCalls.forEach(execute)
+
+        case let .error(message):
+            Logger.realtime.error("Server error: \(message, privacy: .public)")
+            lastError = .connectionFailed(message)
+            HapticManager.shared.notification(type: .error)
+
+        case .ignored:
+            break
         }
     }
 
-    // MARK: - Function Calling
+    /// Runs a function call on the backend, then hands the result to the model.
+    private func execute(_ call: FunctionCall) {
+        Logger.realtime.info("Running function \(call.name, privacy: .public)")
 
-    /// Executes the pending function call by calling the backend
-    private func executeFunctionCall() {
-        guard let functionCall = pendingFunctionCall else { return }
-
-        DispatchQueue.main.async { [weak self] in
-            self?.isExecutingFunction = true
-        }
-
-        print("[RealtimeService] Executing function: \(functionCall.name)")
-
-        // Build request to backend
-        guard let url = URL(string: "\(backendURL)/api/ghl/execute") else {
-            sendFunctionError(callId: functionCall.id, error: "Invalid backend URL")
+        guard let url = backend.functionExecutionURL else {
+            sendFunctionOutput(BackendAPI.errorOutput("Invalid backend URL"), callID: call.callID)
             return
         }
 
@@ -451,175 +355,33 @@ class RealtimeService: NSObject, ObservableObject {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 30
-
-        let payload: [String: Any] = [
-            "function_name": functionCall.name,
-            "arguments": functionCall.arguments,
-            "call_id": functionCall.id
-        ]
-
         do {
-            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            request.httpBody = try BackendAPI.functionExecutionBody(for: call)
         } catch {
-            sendFunctionError(callId: functionCall.id, error: "Failed to encode request")
+            sendFunctionOutput(BackendAPI.errorOutput("Failed to encode request"), callID: call.callID)
             return
         }
 
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-            guard let self = self else { return }
-
-            DispatchQueue.main.async {
-                self.isExecutingFunction = false
-                self.pendingFunctionCall = nil
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+            let output: String
+            if let error {
+                Logger.realtime.error("Function call failed", error)
+                output = BackendAPI.errorOutput(error.localizedDescription)
+            } else if let data {
+                output = BackendAPI.functionOutput(fromResponse: data)
+            } else {
+                output = BackendAPI.errorOutput("No response data")
             }
-
-            if let error = error {
-                print("[RealtimeService] Function call network error: \(error)")
-                self.sendFunctionError(callId: functionCall.id, error: error.localizedDescription)
-                return
-            }
-
-            guard let data = data else {
-                self.sendFunctionError(callId: functionCall.id, error: "No response data")
-                return
-            }
-
-            do {
-                if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    if let success = json["success"] as? Bool, success,
-                       let result = json["result"] {
-                        // Convert result to JSON string for OpenAI
-                        let resultData = try JSONSerialization.data(withJSONObject: result)
-                        let resultString = String(data: resultData, encoding: .utf8) ?? "{}"
-                        self.sendFunctionResult(callId: functionCall.id, result: resultString)
-                    } else if let errorMsg = json["error"] as? String {
-                        self.sendFunctionError(callId: functionCall.id, error: errorMsg)
-                    } else {
-                        self.sendFunctionError(callId: functionCall.id, error: "Unknown error")
-                    }
-                }
-            } catch {
-                print("[RealtimeService] Failed to parse function response: \(error)")
-                self.sendFunctionError(callId: functionCall.id, error: "Invalid response format")
-            }
+            self?.sendFunctionOutput(output, callID: call.callID)
         }.resume()
     }
 
-    /// Sends the function result back to OpenAI
-    private func sendFunctionResult(callId: String, result: String) {
-        print("[RealtimeService] Sending function result for call: \(callId)")
-
-        // Create conversation item with function output
-        let outputEvent: [String: Any] = [
-            "type": "conversation.item.create",
-            "item": [
-                "type": "function_call_output",
-                "call_id": callId,
-                "output": result
-            ]
-        ]
-        sendEvent(outputEvent)
-
-        // Request a new response from the model
-        sendEvent(["type": "response.create"])
-
-        HapticManager.shared.impact(style: .medium)
-    }
-
-    /// Sends a function error back to OpenAI
-    private func sendFunctionError(callId: String, error: String) {
-        print("[RealtimeService] Sending function error for call: \(callId) - \(error)")
-
-        let errorResult = ["error": error]
-        guard let errorData = try? JSONSerialization.data(withJSONObject: errorResult),
-              let errorString = String(data: errorData, encoding: .utf8) else {
-            return
-        }
-
-        sendFunctionResult(callId: callId, result: errorString)
-    }
-
-    // MARK: - Event Handling
-
-    private func handleServerEvent(_ event: [String: Any]) {
-        guard let type = event["type"] as? String else { return }
-
-        print("[RealtimeService] Received event: \(type)")
-
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-
-            switch type {
-            case "session.created":
-                self.connectionState = .connected
-                self.isListening = true
-                self.reconnectAttempts = 0
-                HapticManager.shared.notification(type: .success)
-
-            case "session.updated":
-                print("[RealtimeService] Session updated")
-
-            case "input_audio_buffer.speech_started":
-                self.isListening = true
-                self.isSpeaking = false
-                HapticManager.shared.impact(style: .light)
-
-            case "input_audio_buffer.speech_stopped":
-                self.isListening = false
-
-            case "conversation.item.input_audio_transcription.completed":
-                if let transcript = event["transcript"] as? String {
-                    self.userTranscript = transcript
-                }
-
-            case "response.audio_transcript.delta":
-                if let delta = event["delta"] as? String {
-                    self.assistantTranscript += delta
-                }
-
-            case "response.audio_transcript.done":
-                if let transcript = event["transcript"] as? String {
-                    self.assistantTranscript = transcript
-                }
-
-            case "response.audio.delta":
-                self.isSpeaking = true
-
-            case "response.audio.done":
-                self.isSpeaking = false
-                HapticManager.shared.notification(type: .success)
-
-            case "response.done":
-                self.isSpeaking = false
-                self.assistantTranscript = ""
-
-                // Check for function calls in the response
-                if let response = event["response"] as? [String: Any],
-                   let output = response["output"] as? [[String: Any]] {
-                    for item in output {
-                        if let itemType = item["type"] as? String,
-                           itemType == "function_call",
-                           let callId = item["call_id"] as? String,
-                           let name = item["name"] as? String,
-                           let argsString = item["arguments"] as? String,
-                           let argsData = argsString.data(using: .utf8),
-                           let args = try? JSONSerialization.jsonObject(with: argsData) as? [String: Any] {
-                            print("[RealtimeService] Function call received: \(name)")
-                            self.pendingFunctionCall = FunctionCall(id: callId, name: name, arguments: args)
-                            self.executeFunctionCall()
-                        }
-                    }
-                }
-
-            case "error":
-                let message = (event["error"] as? [String: Any])?["message"] as? String ?? "Unknown error"
-                print("[RealtimeService] Server error: \(message)")
-                self.lastError = .connectionFailed(message)
-                HapticManager.shared.notification(type: .error)
-
-            default:
-                break
-            }
+    /// Hands a function's output to the model and asks it to carry on.
+    private func sendFunctionOutput(_ output: String, callID: String) {
+        sendEvent(ClientEvent.functionCallOutput(callID: callID, output: output))
+        sendEvent(ClientEvent.createResponse)
+        DispatchQueue.main.async {
+            HapticManager.shared.impact(style: .medium)
         }
     }
 }
@@ -627,88 +389,74 @@ class RealtimeService: NSObject, ObservableObject {
 // MARK: - RTCPeerConnectionDelegate
 
 extension RealtimeService: RTCPeerConnectionDelegate {
-
-    func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {
-        print("[RealtimeService] Signaling state: \(stateChanged.rawValue)")
+    func peerConnection(_: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {
+        Logger.realtime.debug("Signaling state: \(stateChanged.rawValue)")
     }
 
-    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
-        print("[RealtimeService] Remote stream added with \(stream.audioTracks.count) audio tracks")
+    func peerConnection(_: RTCPeerConnection, didAdd stream: RTCMediaStream) {
+        Logger.realtime.debug("Remote stream added with \(stream.audioTracks.count) audio tracks")
     }
 
-    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {
-        print("[RealtimeService] Remote stream removed")
+    func peerConnection(_: RTCPeerConnection, didRemove _: RTCMediaStream) {
+        Logger.realtime.debug("Remote stream removed")
     }
 
-    func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {
-        print("[RealtimeService] Negotiation needed")
+    func peerConnectionShouldNegotiate(_: RTCPeerConnection) {
+        Logger.realtime.debug("Negotiation needed")
     }
 
-    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
-        let stateNames = ["new", "checking", "connected", "completed", "failed", "disconnected", "closed", "count"]
-        let stateName = newState.rawValue < stateNames.count ? stateNames[Int(newState.rawValue)] : "unknown"
-        print("[RealtimeService] ICE state: \(stateName)")
+    func peerConnection(_: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
+        Logger.realtime.debug("ICE connection state: \(newState.rawValue)")
 
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-
+            guard let self else { return }
             switch newState {
             case .connected, .completed:
-                print("[RealtimeService] ICE connected!")
-                if self.connectionState != .connected {
-                    self.connectionState = .connected
+                if connectionState != .connected {
+                    connectionState = .connected
                 }
-
             case .disconnected:
-                print("[RealtimeService] ICE disconnected")
-                self.connectionState = .reconnecting
-
+                connectionState = .reconnecting
             case .failed:
-                print("[RealtimeService] ICE failed")
-                self.connectionState = .failed("Connection failed")
-
+                connectionState = .failed("Connection failed")
             default:
                 break
             }
         }
     }
 
-    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {
-        print("[RealtimeService] ICE gathering state: \(newState.rawValue)")
+    func peerConnection(_: RTCPeerConnection, didChange newState: RTCIceGatheringState) {
+        Logger.realtime.debug("ICE gathering state: \(newState.rawValue)")
     }
 
-    func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
-        print("[RealtimeService] ICE candidate generated")
+    func peerConnection(_: RTCPeerConnection, didGenerate _: RTCIceCandidate) {
+        Logger.realtime.debug("ICE candidate generated")
     }
 
-    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {
-        print("[RealtimeService] ICE candidates removed")
+    func peerConnection(_: RTCPeerConnection, didRemove _: [RTCIceCandidate]) {
+        Logger.realtime.debug("ICE candidates removed")
     }
 
-    func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
-        print("[RealtimeService] Data channel opened: \(dataChannel.label)")
+    func peerConnection(_: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
+        Logger.realtime.debug("Data channel opened: \(dataChannel.label, privacy: .public)")
         if dataChannel.label == "oai-events" {
             dataChannel.delegate = self
             self.dataChannel = dataChannel
         }
     }
 
-    func peerConnection(_ peerConnection: RTCPeerConnection, didChange state: RTCPeerConnectionState) {
-        print("[RealtimeService] Peer connection state: \(state.rawValue)")
+    func peerConnection(_: RTCPeerConnection, didChange state: RTCPeerConnectionState) {
+        Logger.realtime.debug("Peer connection state: \(state.rawValue)")
 
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-
+            guard let self else { return }
             switch state {
             case .connected:
-                self.connectionState = .connected
-
+                connectionState = .connected
             case .disconnected, .failed:
-                self.connectionState = .failed("Disconnected")
-
+                connectionState = .failed("Disconnected")
             case .closed:
-                self.connectionState = .disconnected
-
+                connectionState = .disconnected
             default:
                 break
             }
@@ -719,23 +467,16 @@ extension RealtimeService: RTCPeerConnectionDelegate {
 // MARK: - RTCDataChannelDelegate
 
 extension RealtimeService: RTCDataChannelDelegate {
-
     func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
-        let stateNames = ["connecting", "open", "closing", "closed"]
-        let stateName = dataChannel.readyState.rawValue < stateNames.count ? stateNames[Int(dataChannel.readyState.rawValue)] : "unknown"
-        print("[RealtimeService] Data channel state: \(stateName)")
-
-        if dataChannel.readyState == .open {
-            print("[RealtimeService] Data channel ready!")
-        }
+        Logger.realtime.debug("Data channel state: \(dataChannel.readyState.rawValue)")
     }
 
-    func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
-        guard !buffer.isBinary,
-              let json = try? JSONSerialization.jsonObject(with: buffer.data) as? [String: Any] else {
-            return
-        }
+    func dataChannel(_: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        guard !buffer.isBinary, let event = ServerEvent(data: buffer.data) else { return }
+        Logger.realtime.debug("Received \(String(describing: event))")
 
-        handleServerEvent(json)
+        DispatchQueue.main.async { [weak self] in
+            self?.handle(event)
+        }
     }
 }

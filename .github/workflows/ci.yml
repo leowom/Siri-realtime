@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend (ruff, pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      # The pinned pydantic-core has wheels up to Python 3.12, and the Docker image runs 3.11.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff format --check .
+      - run: ruff check .
+      - run: pytest
+
+  docker:
+    name: Backend Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start the backend with Docker Compose
+        run: |
+          cp backend/.env.example backend/.env
+          docker compose up --build --detach --wait --wait-timeout 120
+      - name: Check the health endpoint
+        run: curl --fail --silent --show-error http://localhost:8000/health
+      - name: Show the backend's logs
+        if: always()
+        run: docker compose logs
+      - name: Stop the backend
+        if: always()
+        run: docker compose down
+
+  ios:
+    name: iOS (SwiftFormat, Swift tests, Simulator build)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: xcodebuild -version
+      - name: SwiftFormat
+        run: swiftformat --lint .
+      - name: Test GPTVoiceCore
+        working-directory: GPTVoice/GPTVoiceCore
+        run: swift test
+      - name: Build the app for the iOS Simulator
+        working-directory: GPTVoice
+        run: >-
+          xcodebuild build
+          -project GPTVoice.xcodeproj
+          -scheme GPTVoice
+          -destination 'generic/platform=iOS Simulator'
+          CODE_SIGNING_ALLOWED=NO
+
+  swiftlint:
+    name: SwiftLint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: ghcr.io/realm/swiftlint:0.65.1
+    steps:
+      - uses: actions/checkout@v7
+      - run: swiftlint lint --strict

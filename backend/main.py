@@ -1,438 +1,293 @@
-"""
-GPT Voice Assistant Backend
+"""GPT Voice backend.
 
-FastAPI server that provides ephemeral tokens for OpenAI Realtime API.
-This keeps your OpenAI API key secure on the server side.
-Includes GoHighLevel CRM integration for sales automation.
+FastAPI server for the GPT Voice iOS app. It keeps the OpenAI API key on the server, starts
+OpenAI Realtime calls for the app's WebRTC offers, and runs the GoHighLevel CRM functions the
+model calls during a conversation.
 """
 
-from fastapi import FastAPI, HTTPException, Depends
+import json
+import logging
+from functools import lru_cache
+from typing import Annotated, Any
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import Optional, Dict, Any, List
-import httpx
-import logging
-import json
 
 from config import Settings, get_settings
-from ghl_tools import get_all_ghl_tools, get_sales_essential_tools
-from ghl_service import ghl_service
+from ghl_service import GHLService
+from ghl_tools import execute_tool, get_all_ghl_tools, get_sales_essential_tools
 
-# Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+VERSION = "1.0.0"
+VOICES = ["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"]
 
 app = FastAPI(
     title="GPT Voice Assistant API",
     description="Backend service for GPT Voice Assistant iOS app",
-    version="1.0.0"
+    version=VERSION,
 )
 
 
-def setup_cors(app: FastAPI, settings: Settings):
-    """Configure CORS middleware."""
-    origins = settings.allowed_origins.split(",") if settings.allowed_origins != "*" else ["*"]
-
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+def cors_origins(allowed_origins: str) -> list[str]:
+    """Parse the comma-separated `ALLOWED_ORIGINS` setting; `*` allows any origin."""
+    return ["*"] if allowed_origins == "*" else allowed_origins.split(",")
 
 
-# Request/Response Models
-class TokenRequest(BaseModel):
-    """Request model for token generation."""
-    user_id: Optional[str] = None
-    voice: Optional[str] = None
-    instructions: Optional[str] = None
-    enable_ghl_tools: bool = True  # Enable GHL function calling by default
-    essential_tools_only: bool = False  # Use reduced tool set for simpler UX
+# Starlette refuses middleware once the app has started, so register it at import time.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins(get_settings().allowed_origins),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
-class FunctionCallRequest(BaseModel):
-    """Request model for executing a function call."""
-    function_name: str
-    arguments: Dict[str, Any]
-    call_id: Optional[str] = None  # For tracking
+@lru_cache
+def get_ghl_service() -> GHLService:
+    """Process-wide GoHighLevel client, created on first use."""
+    return GHLService(get_settings())
+
+
+SettingsDep = Annotated[Settings, Depends(get_settings)]
+GHLServiceDep = Annotated[GHLService, Depends(get_ghl_service)]
+
+
+# ==================== MODELS ====================
+
+
+class SessionRequest(BaseModel):
+    """Options for a Realtime session. Every field is optional."""
+
+    user_id: str | None = None
+    voice: str | None = None
+    instructions: str | None = None
+    enable_ghl_tools: bool = True
+    essential_tools_only: bool = False
 
 
 class TokenResponse(BaseModel):
-    """Response model containing ephemeral token."""
+    """An ephemeral OpenAI Realtime client secret and the session it was minted for."""
+
     token: str
     expires_at: int
     model: str
     voice: str
 
 
-class SessionConfig(BaseModel):
-    """OpenAI Realtime session configuration."""
-    model: str
-    voice: str
-    instructions: str
-    input_audio_transcription: dict
-    turn_detection: dict
+class FunctionCallRequest(BaseModel):
+    """A function call from the model, forwarded by the app."""
+
+    function_name: str
+    arguments: dict[str, Any]
+    call_id: str | None = None
 
 
 class HealthResponse(BaseModel):
-    """Health check response."""
     status: str
     version: str
 
 
-# Endpoints
+# ==================== REALTIME SESSION ====================
+
+
+def build_session_config(request: SessionRequest, settings: Settings) -> dict[str, Any]:
+    """Build the OpenAI Realtime session config for a request.
+
+    The request's voice and instructions override the server defaults. The GoHighLevel tools
+    are attached only when the request enables them and the server has GHL credentials.
+    """
+    config: dict[str, Any] = {
+        "type": "realtime",
+        "model": settings.openai_model,
+        "instructions": request.instructions or settings.assistant_instructions,
+        "audio": {
+            "input": {
+                "transcription": {"model": settings.transcription_model},
+                "turn_detection": {
+                    "type": "server_vad",
+                    "threshold": settings.vad_threshold,
+                    "prefix_padding_ms": settings.vad_prefix_padding_ms,
+                    "silence_duration_ms": settings.vad_silence_duration_ms,
+                },
+            },
+            "output": {"voice": request.voice or settings.default_voice},
+        },
+    }
+
+    if request.enable_ghl_tools and settings.ghl_configured:
+        tools = get_sales_essential_tools() if request.essential_tools_only else get_all_ghl_tools()
+        config["tools"] = tools
+        config["tool_choice"] = "auto"
+        logger.info("GHL tools enabled: %d functions available", len(tools))
+
+    return config
+
+
+async def post_to_openai(path: str, settings: Settings, **kwargs: Any) -> httpx.Response:
+    """POST to the OpenAI API with the server's key. A network failure becomes a 503."""
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            return await client.post(
+                f"{settings.openai_base_url}{path}",
+                headers={"Authorization": f"Bearer {settings.openai_api_key}"},
+                **kwargs,
+            )
+    except httpx.RequestError as e:
+        logger.error("Network error: %s", e)
+        raise HTTPException(
+            status_code=503, detail=f"Network error connecting to OpenAI: {e}"
+        ) from e
+
+
+# ==================== ENDPOINTS ====================
+
+
 @app.get("/health", response_model=HealthResponse)
-async def health_check():
-    """Health check endpoint."""
-    return HealthResponse(status="healthy", version="1.0.0")
+async def health_check() -> HealthResponse:
+    """Liveness probe."""
+    return HealthResponse(status="healthy", version=VERSION)
+
+
+@app.post(
+    "/api/realtime/session",
+    status_code=201,
+    response_class=Response,
+    responses={201: {"content": {"application/sdp": {}}, "description": "The SDP answer"}},
+)
+async def create_realtime_session(
+    request: Request,
+    settings: SettingsDep,
+    voice: str | None = None,
+    instructions: str | None = None,
+) -> Response:
+    """Start an OpenAI Realtime call for the app's WebRTC offer.
+
+    The app posts its SDP offer here. The server adds the session config and its API key,
+    forwards both to OpenAI, and returns OpenAI's SDP answer, which the app uses to connect
+    straight to OpenAI. The API key never leaves the server.
+    """
+    offer = (await request.body()).decode(errors="replace")
+    if not offer.startswith("v="):
+        raise HTTPException(status_code=400, detail="Expected an SDP offer as the request body")
+
+    session_config = build_session_config(
+        SessionRequest(voice=voice, instructions=instructions), settings
+    )
+    response = await post_to_openai(
+        "/realtime/calls",
+        settings,
+        files={
+            "sdp": (None, offer, "application/sdp"),
+            "session": (None, json.dumps(session_config), "application/json"),
+        },
+    )
+
+    if response.status_code not in (200, 201):
+        logger.error("OpenAI API error: %s - %s", response.status_code, response.text)
+        raise HTTPException(
+            status_code=502, detail=f"OpenAI did not accept the call: {response.text}"
+        )
+
+    logger.info("Realtime call started: %s", response.headers.get("Location", "no call ID"))
+    return Response(content=response.text, status_code=201, media_type="application/sdp")
 
 
 @app.post("/api/realtime/token", response_model=TokenResponse)
-async def get_realtime_token(
-    request: TokenRequest,
-    settings: Settings = Depends(get_settings)
-):
+async def get_realtime_token(request: SessionRequest, settings: SettingsDep) -> TokenResponse:
+    """Mint an ephemeral OpenAI Realtime client secret (valid for ten minutes).
+
+    A client can use the secret to connect to OpenAI without the backend relaying its offer.
+    The long-lived API key never leaves the server.
     """
-    Generate an ephemeral token for OpenAI Realtime API.
+    session_config = build_session_config(request, settings)
+    logger.info("Requesting token for user: %s", request.user_id or "anonymous")
 
-    This endpoint:
-    1. Authenticates the user (if user_id provided)
-    2. Calls OpenAI's /v1/realtime/sessions endpoint
-    3. Returns an ephemeral token valid for ~60 seconds
+    response = await post_to_openai(
+        "/realtime/client_secrets", settings, json={"session": session_config}
+    )
 
-    The iOS app uses this token to establish a WebRTC connection
-    directly with OpenAI, keeping your API key secure.
-    """
-
-    # Build session configuration
-    voice = request.voice or settings.default_voice
-    instructions = request.instructions or settings.assistant_instructions
-
-    session_config = {
-        "model": settings.openai_model,
-        "voice": voice,
-        "instructions": instructions,
-        "input_audio_transcription": {
-            "model": "whisper-1"
-        },
-        "turn_detection": {
-            "type": "server_vad",
-            "threshold": settings.vad_threshold,
-            "prefix_padding_ms": settings.vad_prefix_padding_ms,
-            "silence_duration_ms": settings.vad_silence_duration_ms
-        }
-    }
-
-    # Add GHL tools if enabled and configured
-    if request.enable_ghl_tools and settings.ghl_api_key and settings.ghl_location_id:
-        if request.essential_tools_only:
-            session_config["tools"] = get_sales_essential_tools()
-        else:
-            session_config["tools"] = get_all_ghl_tools()
-        session_config["tool_choice"] = "auto"
-        logger.info(f"GHL tools enabled: {len(session_config['tools'])} functions available")
-
-    logger.info(f"Requesting token for user: {request.user_id or 'anonymous'}")
-
-    try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.post(
-                settings.openai_realtime_url,
-                headers={
-                    "Authorization": f"Bearer {settings.openai_api_key}",
-                    "Content-Type": "application/json"
-                },
-                json=session_config
-            )
-
-            if response.status_code != 200:
-                logger.error(f"OpenAI API error: {response.status_code} - {response.text}")
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Failed to get token from OpenAI: {response.text}"
-                )
-
-            data = response.json()
-
-            # Extract token from response
-            client_secret = data.get("client_secret", {})
-            token = client_secret.get("value")
-            expires_at = client_secret.get("expires_at")
-
-            if not token:
-                logger.error(f"Invalid response from OpenAI: {data}")
-                raise HTTPException(
-                    status_code=502,
-                    detail="Invalid response from OpenAI API"
-                )
-
-            logger.info(f"Token generated successfully, expires at: {expires_at}")
-
-            return TokenResponse(
-                token=token,
-                expires_at=expires_at,
-                model=settings.openai_model,
-                voice=voice
-            )
-
-    except httpx.RequestError as e:
-        logger.error(f"Network error: {str(e)}")
+    if response.status_code != 200:
+        logger.error("OpenAI API error: %s - %s", response.status_code, response.text)
         raise HTTPException(
-            status_code=503,
-            detail=f"Network error connecting to OpenAI: {str(e)}"
+            status_code=502, detail=f"Failed to get token from OpenAI: {response.text}"
         )
+
+    data = response.json()
+    token = data.get("value")
+    expires_at = data.get("expires_at")
+
+    if not token:
+        logger.error("Invalid response from OpenAI: %s", data)
+        raise HTTPException(status_code=502, detail="Invalid response from OpenAI API")
+
+    logger.info("Token generated successfully, expires at: %s", expires_at)
+    return TokenResponse(
+        token=token,
+        expires_at=expires_at,
+        model=settings.openai_model,
+        voice=session_config["audio"]["output"]["voice"],
+    )
 
 
 @app.get("/api/config")
-async def get_config(settings: Settings = Depends(get_settings)):
-    """
-    Get available configuration options.
-
-    Returns available voices and default settings for the iOS app.
-    """
+async def get_config(settings: SettingsDep) -> dict[str, Any]:
+    """Voices and defaults a client can offer in its settings screen."""
     return {
-        "voices": ["alloy", "echo", "fable", "onyx", "nova", "shimmer"],
+        "voices": VOICES,
         "default_voice": settings.default_voice,
         "model": settings.openai_model,
         "vad_settings": {
             "threshold": settings.vad_threshold,
             "prefix_padding_ms": settings.vad_prefix_padding_ms,
-            "silence_duration_ms": settings.vad_silence_duration_ms
+            "silence_duration_ms": settings.vad_silence_duration_ms,
         },
-        "ghl_enabled": bool(settings.ghl_api_key and settings.ghl_location_id),
-        "ghl_tools_count": len(get_all_ghl_tools())
+        "ghl_enabled": settings.ghl_configured,
+        "ghl_tools_count": len(get_all_ghl_tools()),
     }
 
-
-# ==================== GHL FUNCTION EXECUTION ====================
 
 @app.post("/api/ghl/execute")
 async def execute_ghl_function(
-    request: FunctionCallRequest,
-    settings: Settings = Depends(get_settings)
-):
-    """
-    Execute a GoHighLevel function call.
+    request: FunctionCallRequest, settings: SettingsDep, ghl: GHLServiceDep
+) -> dict[str, Any]:
+    """Run a GoHighLevel function the model called.
 
-    This endpoint is called by the iOS app when OpenAI returns a function call.
-    The iOS app extracts the function name and arguments from the response,
-    sends them here for execution, then returns the result to OpenAI.
+    The app forwards each function call it receives from OpenAI here, then sends the result
+    back to the model as the function call output.
     """
-    if not settings.ghl_api_key or not settings.ghl_location_id:
-        raise HTTPException(
-            status_code=503,
-            detail="GoHighLevel is not configured"
-        )
+    if not settings.ghl_configured:
+        raise HTTPException(status_code=503, detail="GoHighLevel is not configured")
 
-    logger.info(f"Executing GHL function: {request.function_name}")
-    logger.debug(f"Arguments: {request.arguments}")
+    logger.info("Executing GHL function: %s", request.function_name)
+    logger.debug("Arguments: %s", request.arguments)
 
     try:
-        result = await execute_function(request.function_name, request.arguments)
-        return {
-            "success": True,
-            "call_id": request.call_id,
-            "result": result
-        }
-    except Exception as e:
-        logger.error(f"Function execution error: {str(e)}")
-        return {
-            "success": False,
-            "call_id": request.call_id,
-            "error": str(e)
-        }
+        result = await execute_tool(ghl, request.function_name, request.arguments)
+    except Exception as e:  # any failure goes back to the model as a failed call
+        logger.error("Function execution error: %s", e)
+        return {"success": False, "call_id": request.call_id, "error": str(e)}
 
-
-async def execute_function(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
-    """Execute a GHL function by name with the provided arguments."""
-
-    # Contact functions
-    if name == "search_contacts":
-        return await ghl_service.search_contacts(args.get("query", ""))
-
-    elif name == "get_contact_details":
-        return await ghl_service.get_contact_details(args["contact_id"])
-
-    elif name == "create_contact":
-        return await ghl_service.create_contact(
-            first_name=args["first_name"],
-            last_name=args.get("last_name"),
-            email=args.get("email"),
-            phone=args.get("phone"),
-            company=args.get("company"),
-            tags=args.get("tags")
-        )
-
-    elif name == "update_contact":
-        return await ghl_service.update_contact(
-            contact_id=args["contact_id"],
-            first_name=args.get("first_name"),
-            last_name=args.get("last_name"),
-            email=args.get("email"),
-            phone=args.get("phone"),
-            company=args.get("company")
-        )
-
-    elif name == "add_contact_tag":
-        return await ghl_service.add_contact_tag(
-            contact_id=args["contact_id"],
-            tags=args["tags"]
-        )
-
-    # Calendar functions
-    elif name == "get_calendars":
-        return await ghl_service.get_calendars()
-
-    elif name == "get_available_slots":
-        return await ghl_service.get_available_slots(
-            calendar_id=args["calendar_id"],
-            start_date=args["start_date"],
-            end_date=args.get("end_date"),
-            timezone=args.get("timezone", "America/New_York")
-        )
-
-    elif name == "book_appointment":
-        return await ghl_service.book_appointment(
-            calendar_id=args["calendar_id"],
-            contact_id=args["contact_id"],
-            start_time=args["start_time"],
-            end_time=args["end_time"],
-            title=args["title"],
-            timezone=args.get("timezone", "America/New_York"),
-            notes=args.get("notes")
-        )
-
-    elif name == "get_appointments":
-        return await ghl_service.get_appointments(
-            calendar_id=args.get("calendar_id"),
-            contact_id=args.get("contact_id"),
-            start_date=args.get("start_date"),
-            end_date=args.get("end_date")
-        )
-
-    elif name == "reschedule_appointment":
-        return await ghl_service.reschedule_appointment(
-            appointment_id=args["appointment_id"],
-            new_start_time=args["new_start_time"],
-            new_end_time=args["new_end_time"]
-        )
-
-    elif name == "cancel_appointment":
-        return await ghl_service.cancel_appointment(args["appointment_id"])
-
-    # Pipeline functions
-    elif name == "get_pipelines":
-        return await ghl_service.get_pipelines()
-
-    elif name == "search_opportunities":
-        return await ghl_service.search_opportunities(
-            query=args.get("query"),
-            pipeline_id=args.get("pipeline_id"),
-            stage_id=args.get("stage_id"),
-            status=args.get("status", "open")
-        )
-
-    elif name == "get_opportunity_details":
-        return await ghl_service.get_opportunity_details(args["opportunity_id"])
-
-    elif name == "create_opportunity":
-        return await ghl_service.create_opportunity(
-            pipeline_id=args["pipeline_id"],
-            stage_id=args["stage_id"],
-            contact_id=args["contact_id"],
-            name=args["name"],
-            value=args.get("value")
-        )
-
-    elif name == "update_opportunity_stage":
-        return await ghl_service.update_opportunity_stage(
-            opportunity_id=args["opportunity_id"],
-            stage_id=args["stage_id"]
-        )
-
-    elif name == "update_opportunity_status":
-        return await ghl_service.update_opportunity_status(
-            opportunity_id=args["opportunity_id"],
-            status=args["status"]
-        )
-
-    elif name == "update_opportunity_value":
-        return await ghl_service.update_opportunity_value(
-            opportunity_id=args["opportunity_id"],
-            value=args["value"]
-        )
-
-    # Task functions
-    elif name == "create_task":
-        return await ghl_service.create_task(
-            contact_id=args["contact_id"],
-            title=args["title"],
-            due_date=args["due_date"],
-            description=args.get("description")
-        )
-
-    elif name == "get_tasks":
-        return await ghl_service.get_tasks(
-            contact_id=args.get("contact_id")
-        )
-
-    elif name == "complete_task":
-        return await ghl_service.complete_task(
-            contact_id=args["contact_id"],
-            task_id=args["task_id"]
-        )
-
-    # Messaging functions
-    elif name == "send_sms":
-        return await ghl_service.send_sms(
-            contact_id=args["contact_id"],
-            message=args["message"]
-        )
-
-    elif name == "send_email":
-        return await ghl_service.send_email(
-            contact_id=args["contact_id"],
-            subject=args["subject"],
-            body=args["body"]
-        )
-
-    elif name == "get_conversations":
-        return await ghl_service.get_conversations(
-            contact_id=args.get("contact_id")
-        )
-
-    else:
-        return {"error": f"Unknown function: {name}"}
+    return {"success": True, "call_id": request.call_id, "result": result}
 
 
 @app.get("/api/ghl/status")
-async def ghl_status(settings: Settings = Depends(get_settings)):
-    """Check GoHighLevel integration status."""
-    configured = bool(settings.ghl_api_key and settings.ghl_location_id)
+async def ghl_status(settings: SettingsDep) -> dict[str, Any]:
+    """Whether the GoHighLevel integration is configured."""
+    configured = settings.ghl_configured
     return {
         "configured": configured,
         "location_id": settings.ghl_location_id if configured else None,
-        "available_functions": len(get_all_ghl_tools()) if configured else 0
+        "available_functions": len(get_all_ghl_tools()) if configured else 0,
     }
-
-
-# Setup CORS on startup
-@app.on_event("startup")
-async def startup_event():
-    """Configure app on startup."""
-    settings = get_settings()
-    setup_cors(app, settings)
-    logger.info(f"Server starting on {settings.host}:{settings.port}")
 
 
 if __name__ == "__main__":
     import uvicorn
+
     settings = get_settings()
-    uvicorn.run(
-        "main:app",
-        host=settings.host,
-        port=settings.port,
-        reload=True
-    )
+    uvicorn.run("main:app", host=settings.host, port=settings.port, reload=True)
